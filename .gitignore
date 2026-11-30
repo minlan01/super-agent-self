@@ -74,3 +74,8 @@ apps/desktop/src-tauri/resources/sidecar/
 nuitka-crash-report.xml
 docs/agent-reports/
 .mimosa/
+
+# Local web-test harness (scripts, built frontend, server logs, local API key) — never commit
+web-test/
+# Nuitka build attempt logs (12MB+ of diagnostics, kept locally for troubleshooting)
+services/control-core/artifacts/nuitka-*.txt
