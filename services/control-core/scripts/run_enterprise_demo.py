@@ -81,6 +81,9 @@ async def run_demo():
             for f in files:
                 print(f"  - {f.name} ({f.stat().st_size} bytes)")
 
+    # run_async only commits request-scoped sessions (packages/db/session.py);
+    # this script owns a bare SessionLocal(), so persist explicitly before close.
+    db.commit()
     db.close()
     print("\n" + "=" * 60)
     print("  Demo complete!")

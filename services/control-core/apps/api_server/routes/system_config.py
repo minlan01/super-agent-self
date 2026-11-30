@@ -694,7 +694,7 @@ async def consensus_list():
 
 @router.post("/consensus")
 async def consensus_action(body: ConsensusRequest):
-    from packages.kernel.terminal_bus_dag import propose, resolve, vote
+    from packages.kernel.terminal_bus_dag import list_proposals, propose, resolve, vote
 
     if body.action == "propose":
         if not body.proposal_id or not body.content:

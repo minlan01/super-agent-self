@@ -115,6 +115,10 @@ def run_in_thread(func, *args, bind_engine=None, **kwargs):
 def get_db() -> Generator[Session, None, None]:
     """FastAPI dependency that yields a DB session with auto commit/rollback."""
     db = SessionLocal()
+    # Marks the session as request-owned so run_async's shared-session branch
+    # (S10) knows it may commit; test-built sessions keep the legacy behaviour.
+    # Session.info is SQLAlchemy's documented per-instance dictionary.
+    db.info["request_scoped"] = True
     try:
         yield db
         db.commit()
@@ -133,15 +137,25 @@ async def run_async(func, *args, bind_engine=None, _db=None, **kwargs):
     caller's session into another thread.
 
     Pass ``_db=session`` to reuse an existing session (legacy path).
-    S10 fix: the shared-session branch now commits on success / rolls back
-    on error, matching run_in_thread's transaction semantics — previously
-    it relied entirely on the outer request's get_db to commit, which
-    breaks for fire-and-forget background tasks that outlive the request.
+    S10: on that shared-session path the session is committed on success and
+    rolled back on error only when it is request-scoped (created by ``get_db``,
+    marked via ``Session.info["request_scoped"]``). Sessions built elsewhere
+    (tests share one never-committed connection across threads) keep the
+    legacy no-commit behaviour.
     """
     if _db is not None:
+        # S10 commits only sessions owned by get_db (request scope). A session
+        # built elsewhere (tests share one never-committed connection across
+        # threads) must not be committed here: the commit returns the connection
+        # and the next thread-local checkout would hit a different DB.
+        _commit = bool(_db.info.get("request_scoped", False))
+
         def _run_with_commit():
             result = func(_db, *args, **kwargs)
-            _db.commit()  # S10: explicit commit for legacy shared-session path
+            if _commit:
+                _db.commit()  # S10: explicit commit for legacy shared-session path
+            else:
+                logger.debug("run_async: shared session is not request-scoped; commit skipped")
             return result
         try:
             return await asyncio.to_thread(_run_with_commit)

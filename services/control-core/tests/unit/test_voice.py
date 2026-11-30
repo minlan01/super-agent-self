@@ -90,10 +90,17 @@ class TestTextToSpeech:
         assert result is None
 
     def test_synthesize_no_engine_returns_none(self):
-        """Both pyttsx3 and edge_tts not importable → None."""
+        """pyttsx3/edge_tts not importable: None off Windows; on Windows the
+        zero-dependency PowerShell SAPI fallback still yields a .wav file."""
+        import sys
+
         with patch.dict("sys.modules", {"pyttsx3": None, "edge_tts": None}):
             tts = TextToSpeech()
             result = tts.synthesize("Hello world")
+        if sys.platform == "win32":
+            assert result is not None and result.endswith(".wav")
+            assert os.path.exists(result)
+        else:
             assert result is None
 
     def test_chinese_voice_mapping(self):

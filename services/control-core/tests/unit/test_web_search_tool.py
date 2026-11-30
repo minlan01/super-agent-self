@@ -65,17 +65,17 @@ class TestWebSearchExecute:
     @pytest.mark.asyncio
     async def test_duckduckgo_success(self, context):
         tool = WebSearch()
-        mock_results = [
-            {"title": "Python", "href": "https://python.org", "body": "Python programming"},
-        ]
+        tool._engines = ["duckduckgo"]  # pin engine: no live network probe
         with patch.object(tool, "_search_duckduckgo", new_callable=AsyncMock) as mock_ddg:
             mock_ddg.return_value = [
                 {"title": "Python", "url": "https://python.org", "snippet": "Python programming", "engine": "duckduckgo"},
             ]
             result = await tool.execute({"query": "Python"}, context)
             assert result.success
-            assert result.output["query"] == "Python"
-            assert len(result.output["results"]) == 1
+            # output is a formatted string (not a dict): header + numbered rows
+            assert "web.search[duckduckgo] for 'Python'" in result.output
+            assert "https://python.org" in result.output
+            assert "Python programming" in result.output
 
     @pytest.mark.asyncio
     async def test_engine_fallback(self, context):
@@ -91,7 +91,8 @@ class TestWebSearchExecute:
                 ]
                 result = await tool.execute({"query": "test"}, context)
                 assert result.success
-                assert result.output["engine"] == "duckduckgo"
+                mock_brave.assert_awaited_once()  # brave tried first
+                assert "web.search[duckduckgo] for 'test'" in result.output
 
     @pytest.mark.asyncio
     async def test_no_results(self, context):
@@ -106,6 +107,7 @@ class TestWebSearchExecute:
     @pytest.mark.asyncio
     async def test_max_results_clamped(self, context):
         tool = WebSearch()
+        tool._engines = ["duckduckgo"]  # pin engine: no live network probe
         with patch.object(tool, "_search_duckduckgo", new_callable=AsyncMock) as mock_ddg:
             mock_ddg.return_value = [
                 {"title": f"Result {i}", "url": f"https://r{i}.com", "snippet": f"Snip {i}", "engine": "duckduckgo"}

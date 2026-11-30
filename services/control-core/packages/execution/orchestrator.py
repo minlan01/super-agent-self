@@ -186,6 +186,7 @@ class ExecutionOrchestrator:
             tool_name=tool_name, args=args,
             policy_result=policy_result, tenant_id=tenant_id,
             workspace_root=workspace_root,
+            edition=edition,  # S13: pass edition through
         )
 
     # ------------------------------------------------------------------
@@ -520,7 +521,7 @@ class ExecutionOrchestrator:
 
     def _handle_grant(
         self, db: Session, *, task_id, step_id, tool_name, args,
-        policy_result, tenant_id, workspace_root,
+        policy_result, tenant_id, workspace_root, edition="personal",
     ) -> StepExecutionResult:
         """Issue grant, acquire lease, invoke ToolGateway."""
         gi = self._grant_factory(db)

@@ -50,6 +50,9 @@ class WebSearch(ToolBase):
     name = "web.search"
     description = "Search the web for information"
 
+    # Optional engine override; None = detect dynamically per call.
+    _engines: list[str] | None = None
+
     @staticmethod
     def _load_config() -> dict[str, Any]:
         try:
@@ -226,8 +229,10 @@ class WebSearch(ToolBase):
 
         max_results = max(1, min(int(args.get("max_results", 5)), 10))
 
-        # engines detected per call so a key/config change applies without restart
-        engines = self._detect_engines()
+        # engines detected per call so a key/config change applies without restart;
+        # an explicit instance override (_engines) wins so callers/tests can pin
+        # the engine list and avoid live network probes.
+        engines = self._engines if self._engines is not None else self._detect_engines()
         for engine_name in engines:
             if engine_name == "duckduckgo":
                 results = await self._search_duckduckgo(query, max_results)

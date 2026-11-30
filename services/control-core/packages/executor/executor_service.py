@@ -115,6 +115,7 @@ class ExecutorService:
             async def _ra_bound(func, *args, **kwargs):
                 return await run_async(func, *args, _db=_db, **kwargs)
 
+            _ra_bound._db = _db  # read by tool_runner/orchestrator call sites
             return _ra_bound
         return run_async
 
@@ -819,7 +820,7 @@ class ExecutorService:
             tenant_id=getattr(context, "tenant_id", "default") or "default",
             requester_principal_id=getattr(context, "principal_id", None) or "system",
             workspace_root=context.workspace_root,
-            db=None,
+            db=getattr(ra, "_db", None),
         )
 
         if resumed.status != "completed":
@@ -1059,7 +1060,7 @@ class ExecutorService:
         step_result = await self._orchestrator_execute(
                 task_id=task_id, step_id=step_id,
                 plan_step=plan_step, policy_result=policy_result,
-                context=context,
+                context=context, db=getattr(ra, "_db", None),
             )
 
         # WAIT_APPROVAL and DENY are terminal for this attempt, not transient
@@ -1129,7 +1130,7 @@ class ExecutorService:
             step_result = await self._orchestrator_execute(
                 task_id=task_id, step_id=step_id,
                 plan_step=plan_step, policy_result=policy_result,
-                context=context,
+                context=context, db=getattr(ra, "_db", None),
             )
 
         # Convert StepExecutionResult to ToolResult-compatible for caller
@@ -1151,6 +1152,7 @@ class ExecutorService:
         plan_step: Any,
         policy_result: Any,
         context: ExecutionContext,
+        db: Any = None,
     ) -> Any:
         """Single attempt through execution_orchestrator.execute_step_async()."""
         step_result = await self._execution_orchestrator.execute_step_async(
@@ -1162,7 +1164,7 @@ class ExecutorService:
             tenant_id=getattr(context, "tenant_id", "default") or "default",
             requester_principal_id=getattr(context, "principal_id", None) or "system",
             workspace_root=context.workspace_root,
-            db=None,
+            db=db,
         )
         return step_result
 
@@ -1179,8 +1181,9 @@ class ExecutorService:
     ) -> Any:
         """Execute a step with one retry on failure and timeout protection."""
 
+        db = getattr(ra, "_db", None)
         result = await self._run_with_timeout(
-            task_id, step_id, tool_name, args, capability_token, context,
+            task_id, step_id, tool_name, args, capability_token, context, db=db,
         )
 
         if not result.success:
@@ -1214,7 +1217,7 @@ class ExecutorService:
             retry_token = retry_policy.token if retry_policy.allowed else capability_token
 
             result = await self._run_with_timeout(
-                task_id, retry_step.id, tool_name, args, retry_token, context,
+                task_id, retry_step.id, tool_name, args, retry_token, context, db=db,
             )
 
             if result.success:
@@ -1245,7 +1248,7 @@ class ExecutorService:
                     args=args,
                     capability_token=capability_token,
                     context=context,
-                    db=None,
+                    db=db,
                 ),
                 timeout=timeout,
             )
