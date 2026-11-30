@@ -84,12 +84,50 @@ try {
     --output-filename=sidecar.exe `
     --include-module=apps.api_server.main `
     --include-module=apps.api_server.routes.auth `
+    --include-module=apps.api_server.routes.chat `
     --include-module=apps.api_server.routes.tasks `
     --include-module=apps.api_server.routes.approvals `
     --include-module=apps.api_server.routes.gateway_approvals `
     --include-module=apps.api_server.routes.effects `
+    --include-module=apps.api_server.routes.memory_layers `
+    --include-module=apps.api_server.routes.system_config `
+    --include-module=packages.skills.skill_loader `
+    --include-module=packages.memory.context_compressor `
+    --include-module=packages.security.sandbox_whitelist `
+    --include-module=packages.security.path_validator `
+    --include-module=packages.cron.jobs `
+    --include-module=apps.api_server.routes.search_route `
+    --include-module=apps.api_server.routes.kernel_events `
+    --include-module=packages.kernel.platform `
+    --include-module=packages.kernel.turn `
+    --include-module=packages.kernel.event_bus `
+    --include-module=packages.kernel.tool_router `
+    --include-module=packages.executor.tools.doc_gen_tool `
+    --include-module=packages.executor.tools.image_gen_tool `
+    --include-module=packages.executor.tools.todo_tool `
+    --include-module=packages.executor.tools.code_run_tool `
+    --include-module=packages.executor.tools.tool_search_tool `
+    --include-module=packages.executor.tools.web_extract_tool `
+    --include-module=packages.executor.tools.skill_learn_tool `
+    --include-module=packages.executor.tools.skill_save_tool `
+    --include-module=packages.executor.tools.parallel_delegate_tool `
+    --include-module=packages.executor.tools.context_recall_tool `
+    --include-module=packages.security.url_safety `
+    --include-module=packages.security.threat_patterns `
+    --include-module=packages.security.spill_safety `
+    --include-module=packages.executor.tools.clarify_tool `
+    --include-module=packages.executor.tools.cron_tool `
+    --include-module=packages.executor.tools.notify_tool `
+    --include-module=packages.executor.tools.file_backup_tool `
+    --include-module=packages.executor.tools.file_diff_tool `
+    --include-module=packages.executor.tools.vision_analyze_tool `
+    --include-module=packages.executor.tools.mcp_connect_tool `
     --include-module=packages.executor.tools._auto_import `
+    --include-module=packages.executor.tools.file_export_tool `
+    --include-module=packages.db.repositories.conversation_repo `
+    --include-module=packages.memory.layered_memory `
     "--include-data-dir=$controlCore\configs=configs" `
+    "--include-data-dir=$controlCore\skills=skills" `
     "--include-data-dir=$controlCore\alembic=alembic" `
     "--include-data-files=$controlCore\alembic\env.py=alembic\env.py" `
     "--include-data-files=$controlCore\alembic\versions\*.py=alembic\versions\" `
