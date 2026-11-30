@@ -122,3 +122,42 @@ async def get_tts_audio(
         media_type="audio/wav",
         filename="tts_output.wav",
     )
+
+
+# ── Wake word ──────────────────────────────────────────────────────────────
+
+
+class WakeWordRequest(BaseModel):
+    action: str = Field(..., pattern=r"^(enable|disable|trigger)$")
+    phrase: str | None = Field(None, min_length=2, max_length=20)
+    transcript: str | None = Field(None, max_length=2000)
+    source: str = Field("browser", max_length=32)
+    session_id: str = Field("", max_length=64)
+
+
+@router.get("/wake-word", response_model=TaskExecutionResponse)
+async def wake_word_status():
+    from packages.voice.wake_word import wake_word_service
+
+    return {"success": True, "data": wake_word_service.status()}
+
+
+@router.post("/wake-word", response_model=TaskExecutionResponse, dependencies=[Depends(require_permission("voice", "write"))])
+async def wake_word_action(body: WakeWordRequest):
+    from packages.voice.wake_word import wake_word_service
+
+    try:
+        if body.action == "enable":
+            data = wake_word_service.configure(enabled=True, phrase=body.phrase)
+        elif body.action == "disable":
+            data = wake_word_service.configure(enabled=False)
+        else:  # trigger
+            accepted = wake_word_service.trigger(
+                source=body.source,
+                transcript=body.transcript or "",
+                session_id=body.session_id,
+            )
+            data = {"triggered": accepted, **wake_word_service.status()}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"success": True, "data": data}

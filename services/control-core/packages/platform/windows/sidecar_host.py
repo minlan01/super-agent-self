@@ -14,6 +14,7 @@ import hmac
 import json
 import logging
 import os
+import queue
 import secrets
 import shutil
 import socket
@@ -24,6 +25,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
@@ -128,6 +130,9 @@ class IpcServer:
         self.started_at = time.monotonic()
         self.stop_event = threading.Event()
         self._proxy_opener = proxy_opener
+        # HTTP streaming state: stream_id -> worker entry (queue + flags)
+        self._streams: dict[str, dict[str, Any]] = {}
+        self._streams_lock = threading.Lock()
 
     def dispatch(self, message: Mapping[str, Any], session: IpcSession) -> dict[str, Any]:
         if not isinstance(message, Mapping):
@@ -152,6 +157,12 @@ class IpcServer:
             )
         if method == "http.request":
             return self._proxy(message)
+        if method == "http.stream.open":
+            return self._stream_open(message)
+        if method == "http.stream.poll":
+            return self._stream_poll(message)
+        if method == "http.stream.close":
+            return self._stream_close(message)
         if method == "ipc.shutdown":
             response = _ok(message, {"bye": True})
             self.stop_event.set()
@@ -266,6 +277,182 @@ class IpcServer:
             "body": body.decode("utf-8", errors="replace"),
             "headers": headers,
         }
+
+    # ── HTTP streaming (SSE) ────────────────────────────────────────
+    # The single-frame http.request cannot stream. These three methods
+    # support it: a worker thread performs the request and buffers lines;
+    # the client polls http.stream.poll for pending chunks. Used for
+    # /api/v1/chat/stream token streaming through the named pipe.
+
+    _STREAM_READ_TIMEOUT = 600.0
+    _STREAM_TTL = 900.0
+    _MAX_ACTIVE_STREAMS = 8
+    _MAX_POLL_LINES = 200
+
+    def _stream_open(self, message: Mapping[str, Any]) -> dict[str, Any]:
+        params = message.get("params")
+        if not isinstance(params, Mapping):
+            return _error(message, "E_BAD_REQUEST")
+        method = params.get("method", "GET")
+        path = params.get("path")
+        headers = params.get("headers") or {}
+        if (
+            not isinstance(method, str)
+            or not method
+            or not method.isascii()
+            or not method.isalpha()
+        ):
+            return _error(message, "E_BAD_REQUEST")
+        method = method.upper()
+        if (
+            not isinstance(path, str)
+            or not path.startswith("/")
+            or path.startswith("//")
+            or "\r" in path
+            or "\n" in path
+        ):
+            return _error(message, "E_BAD_REQUEST")
+        if not isinstance(headers, Mapping) or any(
+            not isinstance(k, str) or not isinstance(v, str) for k, v in headers.items()
+        ):
+            return _error(message, "E_BAD_REQUEST")
+        request_headers = {
+            key: value
+            for key, value in headers.items()
+            if key.lower()
+            not in {"host", "connection", "content-length", "transfer-encoding", HTTP_HEADER.lower()}
+        }
+        request_headers[HTTP_HEADER] = self.http_token
+        request_headers.setdefault("Accept", "text/event-stream")
+
+        body = params.get("body")
+        payload: bytes | None
+        if body is None:
+            payload = None
+        elif isinstance(body, str):
+            payload = body.encode("utf-8")
+        else:
+            try:
+                payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            except (TypeError, ValueError):
+                return _error(message, "E_BAD_REQUEST")
+            request_headers.setdefault("Content-Type", "application/json")
+        if payload is not None and len(payload) > MAX_FRAME_SIZE:
+            return _error(message, "E_MSG_TOO_LARGE")
+
+        # Client-provided id lets the frontend subscribe to events before
+        # the streaming even starts; validated like request_id.
+        stream_id = params.get("stream_id")
+        if stream_id is not None and (
+            not isinstance(stream_id, str)
+            or not stream_id
+            or len(stream_id) > 64
+            or not all(c.isalnum() or c == "-" for c in stream_id)
+        ):
+            return _error(message, "E_BAD_REQUEST")
+        if not stream_id:
+            stream_id = uuid.uuid4().hex
+
+        url = f"http://{HTTP_HOST}:{self.http_port}{path}"
+        now = time.monotonic()
+        with self._streams_lock:
+            # TTL cleanup + capacity guard
+            stale = [
+                k
+                for k, v in self._streams.items()
+                if now - v["created"] > self._STREAM_TTL
+                or (v["done"] and v["queue"].empty())
+            ]
+            for k in stale:
+                v = self._streams.pop(k)
+                v["closed"] = True
+            if stream_id in self._streams or len(self._streams) >= self._MAX_ACTIVE_STREAMS:
+                return _error(message, "E_BAD_REQUEST", "stream_id unavailable")
+            entry: dict[str, Any] = {
+                "queue": queue.SimpleQueue(),
+                "done": False,
+                "error": None,
+                "status": None,
+                "closed": False,
+                "created": now,
+            }
+            self._streams[stream_id] = entry
+
+        worker = threading.Thread(
+            target=self._stream_worker,
+            args=(entry, method, url, payload, request_headers),
+            daemon=True,
+            name=f"sidcar-stream-{stream_id[:8]}",
+        )
+        entry["thread"] = worker
+        worker.start()
+        return _ok(message, {"stream_id": stream_id})
+
+    def _stream_worker(
+        self,
+        entry: dict[str, Any],
+        method: str,
+        url: str,
+        payload: bytes | None,
+        request_headers: dict[str, str],
+    ) -> None:
+        try:
+            request = urllib.request.Request(
+                url, data=payload, headers=request_headers, method=method
+            )
+            opener = self._proxy_opener or urllib.request.urlopen
+            response = opener(request, timeout=self._STREAM_READ_TIMEOUT)
+            entry["status"] = int(response.getcode())
+            # HTTPResponse is a buffered file object — iterate line by line.
+            # Only non-empty lines carry SSE payloads; blanks are separators.
+            for raw_line in response:
+                if entry["closed"]:
+                    break
+                line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                if line:
+                    entry["queue"].put(line)
+        except Exception as exc:  # noqa: BLE001 — worker must always terminate
+            if not entry["closed"]:
+                entry["error"] = str(exc)[:300]
+        finally:
+            entry["done"] = True
+
+    def _stream_poll(self, message: Mapping[str, Any]) -> dict[str, Any]:
+        params = message.get("params")
+        stream_id = params.get("stream_id") if isinstance(params, Mapping) else None
+        if not isinstance(stream_id, str) or not stream_id:
+            return _error(message, "E_BAD_REQUEST")
+        with self._streams_lock:
+            entry = self._streams.get(stream_id)
+        if entry is None:
+            return _error(message, "E_BAD_REQUEST", "unknown stream_id")
+        lines: list[str] = []
+        q: queue.SimpleQueue = entry["queue"]
+        while len(lines) < self._MAX_POLL_LINES:
+            try:
+                lines.append(q.get_nowait())
+            except queue.Empty:
+                break
+        return _ok(
+            message,
+            {
+                "lines": lines,
+                "done": entry["done"],
+                "error": entry["error"],
+                "status": entry["status"],
+            },
+        )
+
+    def _stream_close(self, message: Mapping[str, Any]) -> dict[str, Any]:
+        params = message.get("params")
+        stream_id = params.get("stream_id") if isinstance(params, Mapping) else None
+        if not isinstance(stream_id, str) or not stream_id:
+            return _error(message, "E_BAD_REQUEST")
+        with self._streams_lock:
+            entry = self._streams.pop(stream_id, None)
+        if entry is not None:
+            entry["closed"] = True
+        return _ok(message, {"closed": True})
 
 
 class SidecarTokenGate:

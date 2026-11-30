@@ -397,11 +397,12 @@ class ExecutionOrchestrator:
             tool_name=tool_name, args=args,
             policy_result=policy_result, tenant_id=tenant_id,
             workspace_root=workspace_root,
+            edition=edition,  # S13: pass edition through
         )
 
     async def _handle_grant_async(
         self, db: Session, *, task_id, step_id, tool_name, args,
-        policy_result, tenant_id, workspace_root,
+        policy_result, tenant_id, workspace_root, edition="personal",
     ) -> StepExecutionResult:
         """Async version of _handle_grant — uses await gw.invoke() instead of asyncio.run()."""
         gi = self._grant_factory(db)
@@ -432,6 +433,7 @@ class ExecutionOrchestrator:
             task_id=task_id, step_id=step_id,
             principal_id=tenant_id, workspace_id=tenant_id,
             workspace_root=workspace_root,
+            edition=edition,  # S13: pass edition through
         )
 
         effect_class = (
@@ -552,6 +554,7 @@ class ExecutionOrchestrator:
             task_id=task_id, step_id=step_id,
             principal_id=tenant_id, workspace_id=tenant_id,
             workspace_root=workspace_root,
+            edition=edition,  # S13: pass edition through
         )
 
         # Determine effect class from tool risk level.
@@ -634,10 +637,23 @@ class ExecutionOrchestrator:
                 )
 
             # Re-check policy (content may have changed).
-            self.policy_engine.check(
+            # S3 fix: check the result and reject if policy now denies.
+            # S3 v2: align with async version — don't reject when the policy
+            # still requires approval (it was just approved by a human).
+            recheck = self.policy_engine.check(
                 task_id=task_id, step_id=step_id,
                 tool_name=tool_name, args=args, edition=edition,
             )
+            if (
+                recheck is not None
+                and not recheck.allowed
+                and not getattr(recheck, "requires_approval", False)
+            ):
+                return StepExecutionResult(
+                    step_id=step_id, tool_name=tool_name,
+                    status="rejected",
+                    error=f"policy re-check denied after approval: {recheck.reason}",
+                )
 
             # Now issue grant with the approval resolution_id.
             gi = self._grant_factory(db)

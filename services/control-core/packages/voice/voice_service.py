@@ -120,7 +120,10 @@ class TextToSpeech:
             return True
         except ImportError:
             pass
-        return False
+        # Windows SAPI via PowerShell — always present on Windows (zero deps)
+        import os
+
+        return os.name == "nt"
 
     def synthesize(
         self,
@@ -152,8 +155,41 @@ class TextToSpeech:
         except Exception as e:
             logger.debug("edge-tts failed: %s", e)
 
+        # Windows SAPI fallback — zero dependencies, always available on Windows
+        try:
+            return self._sapi_synthesize(text, output_path)
+        except Exception as e:
+            logger.debug("SAPI TTS failed: %s", e)
+
         logger.warning("No TTS engine available. Install pyttsx3 or edge-tts.")
         return None
+
+    @staticmethod
+    def _sapi_synthesize(text: str, output_path: str) -> str:
+        import os
+        import subprocess
+
+        text_file = output_path + ".txt"
+        Path(text_file).write_text(text, encoding="utf-8")
+        script = (
+            "Add-Type -AssemblyName System.Speech;"
+            "$t=[IO.File]::ReadAllText($env:ZCODE_TTS_TEXT,[Text.Encoding]::UTF8);"
+            "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;"
+            "$s.SetOutputToWaveFile($env:ZCODE_TTS_OUT);"
+            "$s.Speak($t);$s.Dispose()"
+        )
+        env = {**os.environ, "ZCODE_TTS_TEXT": text_file, "ZCODE_TTS_OUT": output_path}
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", script],
+                capture_output=True, timeout=60, env=env,
+                creationflags=0x08000000,
+            )
+        finally:
+            Path(text_file).unlink(missing_ok=True)
+        if proc.returncode == 0 and Path(output_path).is_file():
+            return output_path
+        raise RuntimeError(proc.stdout.decode("utf-8", errors="replace")[-200:])
 
     def _pyttsx3_synthesize(self, text: str, output_path: str) -> str:
         import pyttsx3
