@@ -57,6 +57,8 @@ policy:
   forbidden_url_patterns:
     - "https?://localhost(:\\d+)?(/.*)?$"
     - "https?://127\\.0\\.0\\.\\d+(:\\d+)?(/.*)?$"
+    - "https?://192\\.168\\.\\d+\\.\\d+(:\\d+)?(/.*)?$"
+    - "https?://10\\.\\d+\\.\\d+\\.\\d+(:\\d+)?(/.*)?$"
 
   # Shell execution safety
   shell:
