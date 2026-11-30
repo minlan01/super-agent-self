@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 from collections import deque
 from collections.abc import Callable
@@ -32,6 +33,7 @@ class CronScheduler:
         self._job_errors: dict[str, list[str]] = {}
         self._max_tracked_jobs = 100
         self._errors_lock = threading.Lock()
+        self._watch_states: dict[str, bool] = {}  # on-exit: job_id -> process seen
 
     def _cleanup_stale_errors(self) -> None:
         """Remove error records for jobs that no longer exist."""
@@ -83,6 +85,21 @@ class CronScheduler:
         now = datetime.now(UTC)
         due_jobs = self.job_store.get_due_jobs(now)
 
+        # on-exit / on-stream watchers (B4+F1-2): stateful transitions checked
+        # here instead of is_due.
+        for job in list(self.job_store.list_jobs() if hasattr(self.job_store, "list_jobs") else []):
+            parsed = getattr(job, "_parsed", None) or {}
+            if not job.enabled:
+                continue
+            if parsed.get("type") == "on_exit":
+                if self._process_disappeared(job.id, parsed["process"]):
+                    logger.info("on-exit fired for job '%s' (process %s gone)", job.name, parsed["process"])
+                    self._execute_job(job)
+                    self.job_store.update_job(job.id, last_run_at=now)
+                    self.job_store.mark_oneshot_executed(job.id)
+            elif parsed.get("type") == "on_stream":
+                self._ensure_stream_watcher(job, parsed)
+
         # Topological sort: dependencies run before dependents
         due_jobs = self._topo_sort(due_jobs)
 
@@ -101,6 +118,95 @@ class CronScheduler:
                 self.job_store.mark_oneshot_executed(job.id)
 
         return results
+
+    def _process_disappeared(self, job_id: str, image_name: str) -> bool:
+        """True when the process was seen running once and is now gone."""
+        running = self._is_process_running(image_name)
+        was = self._watch_states.get(job_id, False)
+        self._watch_states[job_id] = running
+        return was and not running
+
+    def _ensure_stream_watcher(self, job: Any, parsed: dict[str, Any]) -> None:
+        """F1-2: spawn (once) a reader thread for the job's command; fire the
+        job when an output line matches the pattern.
+
+        S8 note: shell=False with an argv list blocks direct shell metachar
+        injection. However, argv[0] may be 'cmd' or 'powershell' — when it
+        is, subsequent args get reassembled by the shell interpreter, so
+        && and | DO work through this path. The schedule string comes from
+        the jobs API (user/agent configured), same trust level as cron
+        'command' payloads. Risk documented here; full sandboxing of
+        on-stream commands is a future item."""
+        watchers = getattr(self, "_stream_threads", None)
+        if watchers is None:
+            watchers = self._stream_threads = {}
+        if job.id in watchers:
+            return
+        import shlex
+        import subprocess
+        import threading as _th
+
+        command: str = str(parsed.get("command") or "")
+        if not command or len(command) > 500:
+            logger.warning("on-stream rejected suspicious command for '%s'", job.name)
+            return
+        try:
+            argv = [a.strip('"') for a in shlex.split(command, posix=False)]
+        except ValueError:
+            logger.warning("on-stream command parse failed for '%s'", job.name)
+            return
+
+        try:
+            proc = subprocess.Popen(
+                argv, shell=False,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                creationflags=0x08000000,  # CREATE_NO_WINDOW
+            )
+        except Exception as exc:
+            logger.warning("on-stream spawn failed for '%s': %s", job.name, exc)
+            return
+
+        pattern = re.compile(str(parsed.get("pattern") or ""))
+        watchers[job.id] = proc
+
+        def reader(job_id: str, job_name: str, store: Any) -> None:
+            try:
+                for raw in proc.stdout:
+                    line = raw.decode("utf-8", errors="replace")
+                    if pattern.search(line):
+                        logger.info("on-stream fired for job '%s' (line: %s)", job_name, line[:80])
+                        try:
+                            fresh = store.get_job(job_id)
+                            if fresh is not None and fresh.enabled:
+                                self._execute_job(fresh)
+                                store.update_job(job_id, last_run_at=datetime.now(UTC))
+                                store.mark_oneshot_executed(job_id)
+                        except Exception:
+                            logger.debug("on-stream execute failed", exc_info=True)
+                        break  # fire once, stop reading
+            finally:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                watchers.pop(job_id, None)
+
+        _th.Thread(target=reader, args=(job.id, job.name, self.job_store),
+                   daemon=True, name=f"on-stream-{job.id[:6]}").start()
+
+    @staticmethod
+    def _is_process_running(image_name: str) -> bool:
+        import subprocess
+
+        try:
+            proc = subprocess.run(
+                ["tasklist", "/FI", f"IMAGENAME eq {image_name}", "/NH"],
+                capture_output=True, timeout=10,
+                creationflags=0x08000000,
+            )
+            return image_name.lower() in proc.stdout.decode("gbk", errors="replace").lower()
+        except Exception:
+            return False
 
     def _topo_sort(self, jobs: list[Any]) -> list[Any]:
         """Sort jobs so that dependencies (context_from) run before dependents."""
@@ -170,7 +276,15 @@ class CronScheduler:
                 else:
                     result = asyncio.run(result)
             logger.info("Cron job '%s' completed: %s", job.name, str(result)[:200])
-            self.job_store.update_job(job.id, last_output=str(result))
+            self.job_store.update_job(
+                job.id, last_output=str(result), consecutive_failures=0,
+            )
+            # B6: success delivery is opt-in per job
+            if getattr(job, "notify_on_success", False):
+                self._deliver(
+                    job, success=True,
+                    message=f"定时任务「{job.name}」完成：{str(result)[:200]}",
+                )
             return {"job_id": job.id, "status": "completed", "result": str(result)}
         except Exception as exc:
             logger.exception("Cron job '%s' failed", job.name)
@@ -179,4 +293,67 @@ class CronScheduler:
                 errors.append(f"{datetime.now(UTC).isoformat()}: {type(exc).__name__}")
                 if len(errors) > 50:
                     self._job_errors[job.id] = errors[-50:]
-            return {"job_id": job.id, "status": "failed", "error": type(exc).__name__}
+
+            # B4 failure self-governance (OpenClaw pattern): count, back off
+            # nothing (interval already spaces runs), auto-disable + alert.
+            failures = getattr(job, "consecutive_failures", 0) + 1
+            threshold = getattr(job, "auto_disable_threshold", 3) or 3
+            updates: dict[str, Any] = {"consecutive_failures": failures}
+            auto_disabled = False
+            if failures >= threshold:
+                updates.update(enabled=False, auto_disabled=True)
+                auto_disabled = True
+            self.job_store.update_job(job.id, **updates)
+
+            # B6: failures always alert (delivery split from success route)
+            note = (
+                f"已连续失败 {threshold} 次，任务已自动停用，请检查后手动重新启用"
+                if auto_disabled
+                else f"第 {failures} 次失败（{threshold} 次后将自动停用）"
+            )
+            self._deliver(
+                job, success=False,
+                message=f"定时任务「{job.name}」失败（{type(exc).__name__}）：{note}",
+            )
+            # surface on the kernel bus too (failover/degradation visibility)
+            try:
+                from packages.kernel.event_bus import emit_warning, get_event_bus
+
+                emit_warning(
+                    get_event_bus(), "cron",
+                    f"cron job '{job.name}' failed ({failures}/{threshold})",
+                    job_id=job.id, auto_disabled=auto_disabled,
+                )
+            except Exception:
+                pass
+            return {
+                "job_id": job.id,
+                "status": "failed",
+                "error": type(exc).__name__,
+                "consecutive_failures": failures,
+                "auto_disabled": auto_disabled,
+            }
+
+    def _deliver(self, job: Any, *, success: bool, message: str) -> None:
+        """Best-effort notification delivery (system notification + WS)."""
+        try:
+            from packages.notification.notification_service import notification_service
+            from packages.notification.ws_broadcaster import notification_broadcaster
+
+            notification = notification_service.create(
+                user_id="default",
+                ntype="info" if success else "warning",
+                title="SuperSelf 定时任务",
+                message=message,
+            )
+            import asyncio as _aio
+
+            try:
+                loop = _aio.get_event_loop()
+                if loop.is_running():
+                    return  # broadcaster is async; the create() above persists it
+                _aio.run(notification_broadcaster.broadcast_notification("default", notification))
+            except Exception:
+                pass
+        except Exception:
+            logger.debug("cron delivery failed (non-critical)", exc_info=True)

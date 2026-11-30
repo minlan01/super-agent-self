@@ -37,6 +37,10 @@ from packages.security.args_sanitizer import sanitize_args
 
 router = APIRouter(dependencies=[Depends(require_permission("tasks", "read"))])
 
+# Strong references for fire-and-forget execution tasks (prevent GC; the
+# discard callback keeps the set from growing without bound).
+_BACKGROUND_TASKS: set = set()
+
 
 def _task_workspace_root(configured_root: str, task_id: str) -> Path:
     """Return a task workspace that cannot escape the configured root."""
@@ -205,7 +209,25 @@ async def execute_task(task_id: str, db: Session = Depends(get_db)):
     # New production path executes the existing row.  The fallback keeps old
     # test doubles and downstream callers source-compatible while they migrate.
     if hasattr(orchestrator, "execute_existing"):
-        result = await orchestrator.execute_existing(task_id, context=context)
+        # Fire-and-forget: awaiting the full lifecycle inside the request
+        # starved concurrent handlers (steering/polling blocked for the
+        # whole plan+execution window). Clients poll GET /tasks/{id}.
+        import asyncio as _asyncio
+
+        async def _run() -> None:
+            try:
+                await orchestrator.execute_existing(task_id, context=context)
+            except Exception:
+                import logging
+
+                logging.getLogger(__name__).exception(
+                    "Background execution failed for task %s", task_id
+                )
+
+        _bg = _asyncio.create_task(_run())
+        _BACKGROUND_TASKS.add(_bg)
+        _bg.add_done_callback(_BACKGROUND_TASKS.discard)
+        result = {"status": "executing", "results": [], "plan": {}, "success": True}
     else:
         result = await orchestrator.run(
             db=db,
@@ -281,6 +303,105 @@ def cancel_task(task_id: str, db: Session = Depends(get_db)):
     )
 
     return TaskDetailResponse(data=TaskResponse.model_validate(updated))
+
+
+class SteerRequest(BaseModel):
+    message: str
+
+
+@router.post(
+    "/{task_id}/steer",
+    summary="Steer a running task",
+    description=(
+        "Post a redirection message to a running task. The executor drains "
+        "it between steps and re-plans the remaining work around the new "
+        "direction (Pi steering pattern)."
+    ),
+    dependencies=[Depends(require_permission("tasks", "write"))],
+)
+async def steer_task(task_id: str, body: SteerRequest, db: Session = Depends(get_db)):
+    message = (body.message or "").strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="message is required")
+
+    task = TaskRepository.get_by_id(db, task_id, include_steps=False)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if task.status not in (
+        TaskStatus.PENDING,
+        TaskStatus.PLANNING,
+        TaskStatus.EXECUTING,
+        TaskStatus.AWAITING_APPROVAL,
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot steer task in status '{task.status.value}'",
+        )
+
+    from packages.kernel.steering import get_steering_hub
+
+    accepted = get_steering_hub().post(task_id, message)
+    return {"success": True, "data": {"accepted": accepted, "queued": accepted}}
+
+
+@router.post(
+    "/{task_id}/fork",
+    response_model=TaskExecutionResponse,
+    summary="Fork a task from its rollout archive",
+    description=(
+        "Create a new task continuing the unfinished part of an archived "
+        "task: the completed steps are summarized into the new goal and "
+        "the planner only plans the remaining work (F1-1, Codex fork)."
+    ),
+    dependencies=[Depends(require_permission("tasks", "write"))],
+)
+async def fork_task(task_id: str, db: Session = Depends(get_db)):
+    from packages.kernel import rollout as rollout_mod
+
+    events = rollout_mod.read(task_id)
+    if not events:
+        raise HTTPException(status_code=404, detail="Rollout archive not found")
+
+    task = TaskRepository.get_by_id(db, task_id, include_steps=False)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    started = next((e for e in events if e.get("event") == "task_started"), None)
+    done_steps = [
+        e["data"].get("tool") for e in events
+        if e.get("event") == "step" and e.get("data", {}).get("status") == "completed"
+    ]
+    planned = (started or {}).get("data", {}).get("goal_steps") or []
+    # remaining = planned tools minus one occurrence per completed run
+    remaining_tools: list[str] = []
+    pool = list(done_steps)
+    for s in planned:
+        tool = s.get("tool")
+        if tool in pool:
+            pool.remove(tool)
+        else:
+            remaining_tools.append(tool or "?")
+
+    goal = (
+        f"继续未完成的任务（fork 自任务 {task_id[:8]}…）。原始目标：{task.goal}\n"
+        f"此前已完成的步骤：{('、'.join(done_steps)) or '（无）'}\n"
+        f"剩余待做的步骤（工具序列）：{('、'.join(remaining_tools)) or '（请自行判断剩余工作）'}\n"
+        "请只完成剩余部分，不要重做已完成步骤。"
+    )
+    new_task = TaskRepository.create(db, TaskCreate(goal=goal, edition=task.edition))
+    AuditRepository.create(db, AuditEventCreate(
+        task_id=new_task.id,
+        edition=new_task.edition,
+        event_type=AuditEventType.TASK_CREATED,
+        detail={"forked_from": task_id, "completed_tools": done_steps,
+                "remaining_tools": remaining_tools},
+    ))
+    return TaskExecutionResponse(success=True, data={
+        "task_id": new_task.id,
+        "forked_from": task_id,
+        "completed_tools": done_steps,
+        "remaining_tools": remaining_tools,
+    })
 
 
 @router.get(

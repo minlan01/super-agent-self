@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -39,6 +40,32 @@ def _parse_schedule(schedule: str) -> dict[str, Any]:
             num = int("".join(c for c in val if c.isdigit()) or "0")
             unit = val[-1] if val else ""
             return {"type": "interval", "value": num, "unit": unit, "raw": schedule}
+
+    # Process-exit watcher: "on-exit: <process image name>.exe"
+    # fires once when the process (seen running at least once) disappears.
+    if schedule.startswith("on-exit:"):
+        proc = schedule[len("on-exit:"):].strip()
+        if proc:
+            return {"type": "on_exit", "process": proc, "raw": schedule}
+
+    # Stream watcher: "on-stream: <pattern> | <command>"
+    # fires when a line of the command's output matches the regex.
+    if schedule.startswith("on-stream:"):
+        rest = schedule[len("on-stream:"):].strip()
+        if "|" in rest:
+            pattern, command = rest.split("|", 1)
+            pattern = pattern.strip()
+            command = command.strip()
+            if pattern and command:
+                try:
+                    re.compile(pattern)
+                except re.error:
+                    pass
+                else:
+                    return {
+                        "type": "on_stream", "pattern": pattern,
+                        "command": command, "raw": schedule,
+                    }
 
     # One-shot ISO datetime
     try:
@@ -110,6 +137,12 @@ class CronJob:
     created_at: datetime = field(default_factory=_now)
     context_from: list[str] = field(default_factory=list)  # job IDs whose output to inject
     last_output: str | None = None  # last execution output
+    # Failure self-governance (B4, OpenClaw cron pattern)
+    consecutive_failures: int = 0
+    auto_disabled: bool = False
+    auto_disable_threshold: int = 3  # consecutive failures before auto-disable
+    # Delivery split (B6): success delivery is opt-in, failures always alert
+    notify_on_success: bool = False
 
     def __post_init__(self):
         self._parsed = _parse_schedule(self.schedule)

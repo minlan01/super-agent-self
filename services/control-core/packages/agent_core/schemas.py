@@ -305,6 +305,7 @@ class ApprovalResolve(BaseModel):
     approved: bool
     approved_by: str
     reason: str | None = None
+    always_allow: bool = False  # persist an always-allow rule for this tool
 
 
 class BatchApprovalItem(BaseModel):

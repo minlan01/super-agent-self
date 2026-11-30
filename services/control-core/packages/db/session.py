@@ -132,8 +132,23 @@ async def run_async(func, *args, bind_engine=None, _db=None, **kwargs):
     Prefer this over ``asyncio.to_thread(repo, db, ...)`` which leaks the
     caller's session into another thread.
 
-    Pass ``_db=session`` to reuse an existing session (test backward-compat only).
+    Pass ``_db=session`` to reuse an existing session (legacy path).
+    S10 fix: the shared-session branch now commits on success / rolls back
+    on error, matching run_in_thread's transaction semantics — previously
+    it relied entirely on the outer request's get_db to commit, which
+    breaks for fire-and-forget background tasks that outlive the request.
     """
     if _db is not None:
-        return await asyncio.to_thread(func, _db, *args, **kwargs)
+        def _run_with_commit():
+            result = func(_db, *args, **kwargs)
+            _db.commit()  # S10: explicit commit for legacy shared-session path
+            return result
+        try:
+            return await asyncio.to_thread(_run_with_commit)
+        except Exception:
+            try:
+                _db.rollback()
+            except Exception:
+                pass
+            raise
     return await asyncio.to_thread(run_in_thread, func, *args, bind_engine=bind_engine, **kwargs)

@@ -14,7 +14,6 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
-from starlette.middleware.base import BaseHTTPMiddleware
 
 from packages.agent_core.schemas import HealthResponse
 from packages.agent_core.version import __version__
@@ -265,99 +264,112 @@ app = FastAPI(
 )
 
 
-# ── Request logging middleware ─────────────────────────────────────────────
+# ── Pure ASGI middlewares (no BaseHTTPMiddleware — avoids Nuitka + anyio TaskGroup bug) ──
 
 
-class RequestLoggingMiddleware(BaseHTTPMiddleware):
-    """Log every request with method, path, status code, duration, and request ID.
+class PureASGIMiddleware:
+    """Base pure-ASGI middleware: wraps the ASGI call chain without TaskGroups."""
 
-    Binds ``request_id`` and ``path`` into structlog contextvars so that all
-    downstream loggers (route handlers, services, repositories) automatically
-    inherit the request correlation id without explicit plumbing.
-    """
+    def __init__(self, app):
+        self.app = app
 
-    async def dispatch(self, request, call_next):
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        await self.handle(scope, receive, send)
+
+    async def handle(self, scope, receive, send):
+        await self.app(scope, receive, send)
+
+
+class _ResponseCapture:
+    """Intercept response start to modify headers."""
+
+    def __init__(self, send):
+        self.send = send
+        self.status_code = 0
+        self.headers: list = []
+
+    async def __call__(self, message):
+        if message["type"] == "http.response.start":
+            self.status_code = message["status"]
+            self.headers = list(message.get("headers", []))
+        await self.send(message)
+
+
+class RequestLoggingASGI(PureASGIMiddleware):
+    """Log every request — pure ASGI version (no anyio TaskGroup)."""
+
+    async def handle(self, scope, receive, send):
         import structlog
+        from starlette.datastructures import Headers
 
-        request_id = request.headers.get("X-Request-ID", uuid.uuid4().hex[:12])
+        headers = Headers(scope=scope)
+        request_id = headers.get("X-Request-ID", uuid.uuid4().hex[:12])
+        path = scope["path"]
+        method = scope["method"]
+
         structlog.contextvars.bind_contextvars(
-            request_id=request_id,
-            path=request.url.path,
-            method=request.method,
+            request_id=request_id, path=path, method=method,
         )
+
         start = time.perf_counter()
+        capture = _ResponseCapture(send)
         try:
-            response = await call_next(request)
+            await self.app(scope, receive, capture)
         finally:
             structlog.contextvars.clear_contextvars()
+
         duration_ms = (time.perf_counter() - start) * 1000
         logger.info(
             "%s %s → %d (%.1fms) req=%s",
-            request.method,
-            request.url.path,
-            response.status_code,
-            duration_ms,
-            request_id,
+            method, path, capture.status_code, duration_ms, request_id,
         )
-        response.headers["X-Request-ID"] = request_id
-        return response
 
 
-class CacheControlMiddleware(BaseHTTPMiddleware):
-    """Add Cache-Control headers for read-only API paths."""
+class SecurityHeadersASGI(PureASGIMiddleware):
+    """Add security headers to every response — pure ASGI version."""
 
-    CACHE_RULES = [
-        ("/api/v1/marketplace", "public, max-age=60"),
-        ("/api/v1/templates", "private, max-age=30"),
-        ("/api/v1/rbac", "private, max-age=120"),
-        ("/api/v1/skills", "private, max-age=30"),
-        ("/api/v1/health", "no-cache"),
-    ]
+    async def handle(self, scope, receive, send):
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                headers.append((b"x-content-type-options", b"nosniff"))
+                headers.append((b"x-frame-options", b"DENY"))
+                headers.append((b"x-xss-protection", b"1; mode=block"))
+                headers.append((b"referrer-policy", b"strict-origin-when-cross-origin"))
+                message = dict(message)
+                message["headers"] = headers
+            await send(message)
 
-    async def dispatch(self, request, call_next):
-        response = await call_next(request)
-        if request.method == "GET" and response.status_code == 200:
-            for prefix, cache_value in self.CACHE_RULES:
-                if request.url.path.startswith(prefix):
-                    response.headers["Cache-Control"] = cache_value
-                    break
-        return response
+        await self.app(scope, receive, send_with_headers)
 
 
-app.add_middleware(RequestLoggingMiddleware)
-app.add_middleware(CacheControlMiddleware)
+class RequestBodyLimitASGI(PureASGIMiddleware):
+    """Reject oversized request bodies — pure ASGI version."""
 
+    MAX_BODY = 10 * 1024 * 1024  # 10MB
 
-class SecurityHeadersMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request, call_next):
-        response = await call_next(request)
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["X-XSS-Protection"] = "1; mode=block"
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-        if request.url.scheme == "https":
-            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-        return response
+    async def handle(self, scope, receive, send):
+        from starlette.datastructures import Headers
 
-
-_MAX_REQUEST_BODY = 10 * 1024 * 1024
-
-
-class RequestBodyLimitMiddleware(BaseHTTPMiddleware):
-    """Reject requests with Content-Length exceeding the limit."""
-
-    async def dispatch(self, request, call_next):
-        content_length = request.headers.get("content-length")
-        if content_length and int(content_length) > _MAX_REQUEST_BODY:
-            return JSONResponse(
+        headers = Headers(scope=scope)
+        content_length = headers.get("content-length")
+        if content_length and int(content_length) > self.MAX_BODY:
+            response = JSONResponse(
                 status_code=413,
                 content={"success": False, "message": "Request body too large"},
             )
-        return await call_next(request)
+            await response(scope, receive, send)
+            return
+
+        await self.app(scope, receive, send)
 
 
-app.add_middleware(SecurityHeadersMiddleware)
-app.add_middleware(RequestBodyLimitMiddleware)
+app.add_middleware(RequestBodyLimitASGI)
+app.add_middleware(SecurityHeadersASGI)
+app.add_middleware(RequestLoggingASGI)
 
 
 # ── Prometheus Metrics ──────────────────────────────────────────────────────
@@ -393,13 +405,17 @@ if not os.getenv("TESTING"):
                 )
         except Exception as e:
             logger.warning("Failed to load rate limits config from %s: %s", _rate_limits_path, e)
-    app.add_middleware(
-        RateLimiter,
-        max_requests=_rl_default[0],
-        window_seconds=_rl_default[1],
-        route_limits=_route_limits,
-        config_path=str(_rate_limits_path),
-    )
+    # Desktop edition: skip RateLimiter (uses BaseHTTPMiddleware which breaks
+    # under Nuitka's anyio TaskGroup compilation). Desktop is single-user,
+    # rate limiting is unnecessary.
+    if not _is_desktop_api:
+        app.add_middleware(
+            RateLimiter,
+            max_requests=_rl_default[0],
+            window_seconds=_rl_default[1],
+            route_limits=_route_limits,
+            config_path=str(_rate_limits_path),
+        )
 
 # ── CORS ─────────────────────────────────────────────────────────────────────
 
@@ -549,10 +565,20 @@ _FULL_ROUTE_REGISTRY: list[tuple[str, str, list[str]]] = [
 
 _DESKTOP_ROUTE_REGISTRY: list[tuple[str, str, list[str]]] = [
     ("auth", "/api/v1/auth", ["auth"]),
+    ("chat", "/api/v1/chat", ["chat"]),
+    ("kernel_events", "/api/v1/kernel", ["kernel"]),
+    ("memory_layers", "/api/v1/memory", ["memory"]),
+    ("system_config", "/api/v1/system", ["system"]),
+    ("search_route", "/api/v1/search", ["search"]),
     ("tasks", "/api/v1/tasks", ["tasks"]),
     ("approvals", "/api/v1/approvals", ["approvals"]),
     ("gateway_approvals", "/api/v1/gateway-approvals", ["gateway-approvals"]),
     ("effects", "/api/v1/effects", ["effects"]),
+    ("voice", "/api/v1/voice", ["voice"]),
+    # G7: conversation history persistence (chat survives restart)
+    ("conversations", "/api/v1/conversations", ["conversations"]),
+    # G9: notification center (bell dropdown)
+    ("notifications", "/api/v1/notifications", ["notifications"]),
 ]
 
 _ROUTE_REGISTRY = _DESKTOP_ROUTE_REGISTRY if _is_desktop_api else _FULL_ROUTE_REGISTRY
