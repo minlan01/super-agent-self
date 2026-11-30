@@ -335,6 +335,19 @@ class ProviderRouter:
                 completion_tokens=completion_tokens,
             )
             response.cost_estimate = rec.estimated_cost_usd
+            # N3: also record in the file-based cost tracker (survives restart)
+            try:
+                from packages.kernel.cost_tracker import record_usage
+
+                cache_tokens = (
+                    usage.get("prompt_cache_hit_tokens", 0)
+                    or usage.get("cache_read_input_tokens", 0)
+                    or usage.get("cached_tokens", 0)
+                    or 0
+                )
+                record_usage(provider_name, prompt_tokens, completion_tokens, int(cache_tokens))
+            except Exception:
+                pass
 
     # ── Health & cost inspection ─────────────────────────────────────────
 

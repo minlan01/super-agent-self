@@ -10,6 +10,7 @@ providers:
     env_keys: ["DEEPSEEK_API_KEY"]
     max_tokens: 4096
     temperature: 0.1
+    supports_vision: false
 
   llamacpp:
     type: openai_compatible
@@ -18,6 +19,7 @@ providers:
     max_tokens: 2048
     temperature: 0.1
     timeout: 10
+    supports_vision: false
     extra_body:
       chat_template_kwargs:
         enable_thinking: false
@@ -29,6 +31,7 @@ providers:
     env_keys: ["OPENROUTER_API_KEY"]
     max_tokens: 4096
     temperature: 0.1
+    supports_vision: true
 
   openai:
     type: openai_compatible
@@ -37,6 +40,7 @@ providers:
     env_keys: ["OPENAI_API_KEY"]
     max_tokens: 4096
     temperature: 0.1
+    supports_vision: true
 
   anthropic:
     type: anthropic
@@ -45,6 +49,7 @@ providers:
     max_tokens: 4096
     temperature: 0.1
     timeout: 120
+    supports_vision: true
     thinking:
       enabled: false
       budget_tokens: 10000
@@ -56,6 +61,7 @@ providers:
     max_tokens: 2048
     temperature: 0.1
     timeout: 120
+    supports_vision: false
 
   gemini:
     type: gemini
@@ -64,6 +70,7 @@ providers:
     max_tokens: 4096
     temperature: 0.1
     timeout: 120
+    supports_vision: true
 
   # ── 国产模型 (OpenAI 兼容接口) ──
 
@@ -74,6 +81,8 @@ providers:
     env_keys: ["ZHIPUAI_API_KEY"]
     max_tokens: 4096
     temperature: 0.1
+    supports_vision: true  # via glm-4v-flash model swap
+    vision_model: "glm-4v-flash"
 
   kimi:
     type: openai_compatible
@@ -82,6 +91,7 @@ providers:
     env_keys: ["MOONSHOT_API_KEY"]
     max_tokens: 4096
     temperature: 0.1
+    supports_vision: false
 
   doubao:
     type: openai_compatible
@@ -90,6 +100,7 @@ providers:
     env_keys: ["DOUBAO_API_KEY"]
     max_tokens: 4096
     temperature: 0.1
+    supports_vision: false
 
   qwen:
     type: openai_compatible
@@ -98,11 +109,15 @@ providers:
     env_keys: ["DASHSCOPE_API_KEY"]
     max_tokens: 4096
     temperature: 0.1
+    supports_vision: false
 
 defaults:
   provider: deepseek
   timeout: 120
   max_retries: 2
+  # E3 downshift (Codex ModelDownshift pattern): on context overflow, try
+  # these longer-window providers before compressing the prompt.
+  downshift_providers: [glm, kimi]
 
 failover:
   chains:
@@ -110,6 +125,7 @@ failover:
     premium: [anthropic, openrouter, deepseek, glm]
 
 smart_routing:
-  enabled: false
+  enabled: true  # F4-2: cheap local model for classification/summarization
   cheap_provider: llamacpp
   cheap_max_tokens: 512
+  # when llamacpp is down, falls back to deepseek automatically (failover chain)

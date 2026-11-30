@@ -1,4 +1,9 @@
-default_engine: duckduckgo
+default_engine: bing
+
+# P4 (batch 20): try engines in this order; unavailable ones are skipped.
+# bing first — cn.bing.com is keyless and reachable from CN networks;
+# duckduckgo.com is blocked in CN (keep it for other networks).
+engine_order: [brave, searxng, bing, duckduckgo]
 
 engines:
   duckduckgo:
@@ -9,4 +14,8 @@ engines:
     max_results: 10
 
   searxng:
+    enabled: false          # set true + point base_url at your instance
     base_url: "http://localhost:8888"
+
+  bing:
+    max_results: 5

@@ -29,6 +29,7 @@ class ErrorCategory(StrEnum):
     RATE_LIMITED = "rate_limited"
     NETWORK = "network"
     TIMEOUT = "timeout"
+    CONTEXT_OVERFLOW = "context_overflow"
     UNKNOWN = "unknown"
 
 
@@ -39,6 +40,7 @@ class ClassifiedError:
     retry_after: float | None = None
     should_retry: bool = False
     suggested_delay: float = 0.0
+    should_compress: bool = False  # context too long — compress before retry
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -46,8 +48,26 @@ class ClassifiedError:
             "should_retry": self.should_retry,
             "suggested_delay": self.suggested_delay,
             "retry_after": self.retry_after,
+            "should_compress": self.should_compress,
         }
 
+
+# Context-overflow must be matched BEFORE other categories: provider texts
+# like "maximum context length is 4097 tokens... you requested 5000" contain
+# digit runs that would otherwise hit the transient 5xx pattern.
+_CONTEXT_OVERFLOW_PATTERNS = [
+    re.compile(r"context\s*(length|window|limit|size)", re.I),
+    re.compile(r"maximum\s+context", re.I),
+    re.compile(r"too\s+many\s+tokens", re.I),
+    re.compile(r"prompt\s+is\s+too\s+long", re.I),
+    re.compile(r"input\s+length", re.I),
+    re.compile(r"reduce\s+the\s+length", re.I),
+    re.compile(r"payload\s+too\s+large", re.I),
+    re.compile(r"content\s+too\s+large", re.I),
+    re.compile(r"request\s+(entity\s+)?too\s+large", re.I),
+    re.compile(r"\b413\b"),
+    re.compile(r"max_tokens.*exceed", re.I),
+]
 
 _TRANSIENT_PATTERNS = [
     re.compile(r"5[0-9]{2}", re.I),
@@ -124,6 +144,16 @@ def classify_error(error: str | Exception, *, retry_after: float | None = None) 
             should_retry=True,
             suggested_delay=retry_after,
         )
+
+    for pattern in _CONTEXT_OVERFLOW_PATTERNS:
+        if pattern.search(error_str):
+            return ClassifiedError(
+                category=ErrorCategory.CONTEXT_OVERFLOW,
+                original_error=error_str,
+                should_retry=True,
+                suggested_delay=0.0,
+                should_compress=True,
+            )
 
     for pattern in _RATE_LIMIT_PATTERNS:
         if pattern.search(error_str):
