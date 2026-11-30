@@ -171,13 +171,11 @@ tools:
     category: browser
     risk_level: medium
 
-  # 视觉三工具是 ToolBase 子类但从未注册进 registry（完全脱管）。
-  # P0 阶段显式占位禁用：routes/vision.py 的直接 new + execute 旁路由 P0.5 修复。
+  # 视觉工具：E9 已提供真实注册实现（screen_capture_tool.py），启用。
   screen.capture:
-    description: "Screen capture (DISABLED until registered via P0.5)"
-    category: vision
-    risk_level: medium
-    enabled: false
+    category: system
+    risk_level: low
+    enabled: true
 
   image.ocr:
     description: "Image OCR (DISABLED until registered via P0.5)"

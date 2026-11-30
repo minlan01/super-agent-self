@@ -133,7 +133,7 @@ class FileWriteMarkdown(ToolBase):
     """Write content to a Markdown (.md) file."""
 
     name = "file.write_markdown"
-    description = "Write content to a Markdown file"
+    description = "Write content to a text/markdown file. Supports relative paths (workspace) and absolute paths (sandbox whitelist, e.g. C:/Users/name/Desktop/file.txt)"
 
     async def execute(self, args: dict[str, Any], context: ExecutionContext) -> ToolResult:
         output_path = args.get("output_path", "output.md")
@@ -144,7 +144,29 @@ class FileWriteMarkdown(ToolBase):
         if len(content) > max_chars:
             return ToolResult(success=False, error=f"Content length {len(content)} chars exceeds limit of {max_mb} MB")
 
-        # Workspace safety check
+        # Absolute path support: check sandbox whitelist
+        _candidate = Path(output_path)
+        if _candidate.is_absolute():
+            import os as _os
+            _data_dir = _os.environ.get("ZCODE_DATA_DIR", "")
+            if _data_dir:
+                from packages.security.sandbox_whitelist import SandboxWhitelist
+                _sandbox = SandboxWhitelist(_data_dir)
+                _allowed, _reason = _sandbox.check(str(_candidate))
+                if not _allowed:
+                    return ToolResult(
+                        success=False,
+                        error="Path not in whitelist: " + _reason,
+                    )
+                _candidate.parent.mkdir(parents=True, exist_ok=True)
+                await asyncio.to_thread(_candidate.write_text, content, encoding="utf-8")
+                return ToolResult(
+                    success=True,
+                    output="File written: " + str(_candidate),
+                    artifacts=[str(_candidate)],
+                )
+
+        # Relative path: write to workspace sandbox
         base = Path(context.outputs_path)
         full_path = base / output_path
         safe, err = _check_path_within_base(full_path, base)
