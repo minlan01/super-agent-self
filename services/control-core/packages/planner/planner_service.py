@@ -36,6 +36,29 @@ class PlannerService:
         self.validator = PlanValidator(tool_registry)
         self.max_retries = max_retries
         self.context_compressor = context_compressor
+        self._downshift_providers = self._load_downshift_providers()
+
+    @staticmethod
+    def _load_downshift_providers() -> list[str]:
+        """Long-window providers tried on context overflow (E3)."""
+        try:
+            from pathlib import Path
+
+            import yaml
+
+            for candidate in (
+                Path("configs/models.yaml"),
+                Path(__file__).resolve().parents[1] / "configs" / "models.yaml",
+                Path(__file__).resolve().parents[2] / "configs" / "models.yaml",
+            ):
+                if candidate.is_file():
+                    data = yaml.safe_load(candidate.read_text(encoding="utf-8")) or {}
+                    providers = (data.get("defaults") or {}).get("downshift_providers")
+                    if isinstance(providers, list):
+                        return [str(p) for p in providers]
+        except Exception:
+            pass
+        return []
 
     async def plan(
         self,
@@ -62,14 +85,52 @@ class PlannerService:
             RuntimeError: If all retry attempts fail.
         """
         tools_summary = self.tool_registry.get_tools_summary(edition=edition)
+        # On-demand tool injection (BaiLongma pattern): full 48-tool schemas
+        # cost 6-9K tokens per call and hurt selection accuracy.
+        from packages.planner.tool_selector import select_tools
+
+        tools_summary = select_tools(tools_summary, goal)
         messages = list(build_planning_prompt(goal, tools_summary, edition, memories, skills))
 
         last_error: Exception | None = None
+        empty_responses = 0
+        downshift_idx = 0
         for attempt in range(self.max_retries + 1):
             try:
                 messages = await self._maybe_compress(messages)
 
-                response = await self.provider_router.generate_json(messages)
+                # E3 downshift (Codex ModelDownshift): when a previous
+                # attempt overflowed, retry on a longer-window provider
+                # before paying for compression.
+                downshift_kwargs = (
+                    {"provider": self._downshift_providers[downshift_idx - 1]}
+                    if downshift_idx
+                    and downshift_idx <= len(self._downshift_providers)
+                    else {}
+                )
+                response = await self.provider_router.generate_json(messages, **downshift_kwargs)
+
+                # Empty-response guard (Hermes pattern): an empty completion
+                # gets a targeted nudge; after MAX_EMPTY_RESPONSES in a row,
+                # stop burning tokens on a deterministic failure.
+                if not (response.content or "").strip():
+                    empty_responses += 1
+                    if empty_responses >= 3:
+                        raise RuntimeError(
+                            "LLM returned empty content 3 times in a row — aborting"
+                        )
+                    logger.warning(
+                        "Plan attempt %d: empty LLM response (%d/3) — nudging",
+                        attempt + 1, empty_responses,
+                    )
+                    messages.append(LLMMessage(role="assistant", content="(empty response)"))
+                    messages.append(LLMMessage(
+                        role="user",
+                        content="Your previous response was empty. Reply with the "
+                                "required JSON plan object only — no blank output.",
+                    ))
+                    continue
+
                 plan_dict = self._parse_json(response.content)
                 plan = self.validator.validate(plan_dict)
                 logger.info(
@@ -83,14 +144,57 @@ class PlannerService:
                 logger.warning(
                     "Plan attempt %d failed: %s", attempt + 1, str(e)
                 )
+
+                # Context overflow → E3 downshift to a longer-window
+                # provider first; only compress when downshift is exhausted.
+                try:
+                    from packages.llm_gateway.error_classifier import (
+                        ErrorCategory,
+                        classify_error,
+                    )
+
+                    if classify_error(e).category == ErrorCategory.CONTEXT_OVERFLOW:
+                        if downshift_idx < len(self._downshift_providers):
+                            downshift_idx += 1
+                            logger.info(
+                                "Context overflow — downshifting to provider '%s' before retry",
+                                self._downshift_providers[downshift_idx - 1],
+                            )
+                        elif self.context_compressor is not None:
+                            logger.info(
+                                "Context overflow, downshift exhausted — forcing compression before retry"
+                            )
+                            messages = await self.context_compressor.compress(
+                                messages, DEFAULT_CONTEXT_LENGTH
+                            )
+                except Exception:
+                    pass  # classification/compression must never mask the retry
+
                 messages.append(
                     LLMMessage(role="assistant", content="{}")
                 )
-                messages.append(
-                    LLMMessage(
-                        role="user",
-                        content=f"The previous plan was invalid: {str(e)}. Please fix and return valid JSON.",
+                # Truncation guard (Pi pattern): unbalanced braces mean the
+                # JSON was cut off by max_tokens — executing a partial plan
+                # is dangerous, and a generic "invalid JSON" nudge makes the
+                # model retry at the same length and truncate again.
+                content = ""
+                try:
+                    content = response.content or ""
+                except Exception:
+                    pass
+                if content and content.count("{") != content.count("}"):
+                    correction = (
+                        "Your JSON output was cut off before it was complete. "
+                        "Reduce the plan to at most 6 steps and output the "
+                        "COMPLETE JSON object."
                     )
+                else:
+                    correction = (
+                        f"The previous plan was invalid: {str(e)}. "
+                        "Please fix and return valid JSON."
+                    )
+                messages.append(
+                    LLMMessage(role="user", content=correction)
                 )
                 if len(messages) > _MAX_RETRY_MESSAGES:
                     messages = messages[-_MAX_RETRY_MESSAGES:]

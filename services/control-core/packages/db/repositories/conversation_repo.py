@@ -128,11 +128,13 @@ class ConversationRepository:
         query: str,
         *,
         limit: int = 10,
+        user_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Full-text search across all conversation messages.
+        """Full-text search across conversation messages.
 
         Uses SQL LIKE for SQLite compatibility (FTS5 requires separate setup).
-        Returns list of dicts with message and conversation info.
+        When ``user_id`` is given, restricts results to that user's
+        conversations (multi-user safety).
         """
         safe_query = query.replace("%", "\\%").replace("_", "\\_")
         pattern = f"%{safe_query}%"
@@ -140,9 +142,10 @@ class ConversationRepository:
             select(ConversationMessage, Conversation)
             .join(Conversation, ConversationMessage.conversation_id == Conversation.id)
             .where(ConversationMessage.content.ilike(pattern, escape="\\"))
-            .order_by(ConversationMessage.created_at.desc())
-            .limit(limit)
         )
+        if user_id:
+            stmt = stmt.where(Conversation.user_id == user_id)
+        stmt = stmt.order_by(ConversationMessage.created_at.desc()).limit(limit)
         results = db.execute(stmt).all()
 
         return [
