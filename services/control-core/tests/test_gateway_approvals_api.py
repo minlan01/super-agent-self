@@ -18,8 +18,8 @@ from packages.db.models import (
     RiskLevel,
     StepStatus,
     Task,
-    TaskStep,
     TaskStatus,
+    TaskStep,
 )
 from packages.db.session import Base as AppBase
 
