@@ -1,157 +1,386 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="light" />
-    <title>Zcode Desktop Agent</title>
+    <meta name="color-scheme" content="light dark" />
+    <title>SuperSelf Agent</title>
     <script type="module" src="/src/main.ts" defer></script>
   </head>
   <body>
-    <div class="shell">
-      <header class="topbar">
-        <div>
-          <p class="eyebrow">CONTROL CORE</p>
-          <h1>Zcode Desktop Agent</h1>
-        </div>
-        <div class="topbar-actions">
-          <span id="sidecar-state" class="status-pill status-unknown">Checking sidecar</span>
-          <button id="refresh-all" class="button button-secondary" type="button">Refresh</button>
-        </div>
-      </header>
+    <div id="root">
 
-      <main>
-        <section id="auth-panel" class="panel auth-panel">
-          <div>
-            <p class="eyebrow">LOCAL SESSION</p>
-            <h2>Sign in to control-core</h2>
-            <p class="muted">Business API requests are authenticated with your local account.</p>
+      <!-- ═══ Auth Overlay ═══ -->
+      <div id="auth-overlay" class="auth-overlay">
+        <div class="auth-card">
+          <div class="auth-brand">
+            <div class="brand-icon-large">⚡</div>
+            <h1>SuperSelf Agent</h1>
+            <p>你的本地 AI 助手 · 数据不出本机</p>
           </div>
-          <form id="auth-form" class="form-grid">
-            <label>
-              Username
-              <input id="username" name="username" autocomplete="username" required minlength="3" />
-            </label>
-            <label>
-              Password
-              <input id="password" name="password" type="password" autocomplete="current-password" required minlength="8" />
-            </label>
-            <div class="form-actions">
-              <button class="button button-primary" type="submit">Sign in</button>
-              <button id="register" class="button button-secondary" type="button">Create account</button>
+          <form id="auth-form" class="auth-form">
+            <div class="auth-field">
+              <label for="username">用户名</label>
+              <input id="username" name="username" autocomplete="username"
+                     required minlength="3" placeholder="输入用户名" />
+            </div>
+            <div class="auth-field">
+              <label for="password">密码</label>
+              <input id="password" name="password" type="password"
+                     autocomplete="current-password" required minlength="8"
+                     placeholder="至少 8 个字符" />
+            </div>
+            <div class="auth-actions">
+              <button type="submit" class="btn btn-primary btn-block">登录</button>
+              <button type="button" id="btn-register" class="btn btn-ghost btn-block">创建账户</button>
             </div>
           </form>
-        </section>
-
-        <section id="workspace-panel" class="workspace hidden">
-          <div class="workspace-heading">
-            <div>
-              <p class="eyebrow">OPERATIONS</p>
-              <h2>Task control</h2>
-            </div>
-            <div class="session-actions">
-              <span id="current-user" class="muted"></span>
-              <button id="logout" class="button button-secondary" type="button">Sign out</button>
-            </div>
+          <div class="auth-status">
+            <span id="auth-sidecar-dot" class="status-dot"></span>
+            <span id="auth-sidecar-text">正在连接本地服务...</span>
           </div>
+        </div>
+      </div>
 
-          <div class="dashboard-grid">
-            <section class="panel">
-              <div class="panel-heading">
-                <div>
-                  <p class="eyebrow">NEW REQUEST</p>
-                  <h3>Create task</h3>
+      <!-- ═══ Main App ═══ -->
+      <div id="app-shell" class="app-shell hidden">
+
+        <!-- ── Window Title Bar ── -->
+        <header class="titlebar" data-tauri-drag-region>
+          <div class="titlebar-left">
+            <button id="btn-new" class="titlebar-btn" title="新建任务 (Ctrl+N)">
+              <span class="icon">＋</span>
+            </button>
+            <button id="btn-search-toggle" class="titlebar-btn" title="搜索 (Ctrl+K)">
+              <span class="icon">🔍</span>
+            </button>
+          </div>
+          <div class="titlebar-center" data-tauri-drag-region>
+            <span id="titlebar-title"><span class="brand-dot"></span>SuperSelf Agent</span>
+          </div>
+          <div class="titlebar-right">
+            <button id="btn-theme" class="titlebar-btn" title="切换主题">🌙</button>
+            <button id="btn-settings" class="titlebar-btn" title="设置">⚙</button>
+          </div>
+        </header>
+
+        <div class="app-body">
+
+          <!-- ── Sidebar ── -->
+          <aside class="sidebar">
+            <nav class="sidebar-nav">
+              <button class="sidebar-item sidebar-primary" id="sidebar-new">
+                <span class="sidebar-icon">✏️</span>
+                <span>新对话</span>
+                <span class="sidebar-shortcut">Ctrl+N</span>
+              </button>
+              <button class="sidebar-item" id="sidebar-search">
+                <span class="sidebar-icon">🔍</span>
+                <span>搜索</span>
+                <span class="sidebar-shortcut">Ctrl+K</span>
+              </button>
+            </nav>
+
+            <div class="sidebar-section">
+              <div class="sidebar-section-title">最近</div>
+              <div id="task-history" class="task-history">
+                <div class="sidebar-empty">暂无任务</div>
+              </div>
+            </div>
+
+            <div class="sidebar-section">
+              <div class="sidebar-section-title">⏰ 定时任务</div>
+              <div id="scheduled-list">
+                <div class="sidebar-empty">暂无定时任务</div>
+              </div>
+              <button id="btn-new-schedule" style="margin-top:6px;width:100%;padding:4px;font-size:12px;border:1px solid var(--border,#ddd);border-radius:6px;background:var(--bg-1,#fff);cursor:pointer">＋ 新建定时任务</button>
+            </div>
+
+            <div class="sidebar-footer">
+              <div class="sidebar-user" id="sidebar-user">
+                <div class="user-avatar" id="user-avatar">?</div>
+                <div class="user-info">
+                  <div class="user-name" id="user-name">—</div>
+                  <div class="user-plan" id="user-role">—</div>
+                </div>
+                <button id="btn-notifications" class="titlebar-btn" title="通知">
+                  🔔<span id="notif-badge" class="notif-badge"></span>
+                </button>
+                <button id="estop-btn" class="titlebar-btn" title="紧急停止所有任务">🚨</button>
+              </div>
+            </div>
+          </aside>
+
+          <!-- ── Main Content ── -->
+          <main class="main-content">
+
+            <!-- Welcome View (default) -->
+            <div id="welcome-view" class="welcome-view">
+              <div class="welcome-inner">
+                <div class="welcome-eyebrow">你的个人智能体 · <b>SUPERSELF</b></div>
+                <div class="welcome-greeting" id="greeting">有什么我能帮你的吗？</div>
+
+                <!-- Mode Switch (豆包风格胶囊) -->
+                <div class="mode-switch">
+                  <button class="mode-btn active" data-mode="chat">
+                    <span class="mode-icon">💬</span> 对话
+                  </button>
+                  <button class="mode-btn" data-mode="work">
+                    <span class="mode-icon">🔧</span> 工作
+                  </button>
+                </div>
+
+                <!-- Suggestion Cards (豆包风格) -->
+                <div class="suggestions" id="suggestions">
+                  <button class="suggestion-card" data-prompt="你好，请介绍一下你自己">
+                    💬 你好，请介绍一下你自己
+                  </button>
+                  <button class="suggestion-card" data-prompt="帮我在工作区创建一个 README.md 文件">
+                    📝 创建 README 文件
+                  </button>
+                  <button class="suggestion-card" data-prompt="列出当前工作目录的文件">
+                    📂 查看目录文件
+                  </button>
+                  <button class="suggestion-card" data-prompt="如何用 Python 写一个 Hello World？">
+                    🐍 Python Hello World
+                  </button>
                 </div>
               </div>
-              <form id="task-form" class="form-grid">
-                <label>
-                  Goal
-                  <textarea id="task-goal" name="goal" rows="5" maxlength="5000" placeholder="Describe the work control-core should plan."></textarea>
-                </label>
-                <label>
-                  Edition
-                  <select id="task-edition" name="edition">
-                    <option value="enterprise">Enterprise</option>
-                    <option value="personal">Personal</option>
+            </div>
+
+            <!-- Chat View (messages) -->
+            <div id="chat-view" class="chat-view hidden">
+              <div id="chat-messages" class="chat-messages"></div>
+            </div>
+
+            <!-- Input Box (shared by welcome + chat, pinned at column bottom) -->
+            <div class="input-area">
+              <div id="attach-chips" class="attach-chips" style="display:none;flex-wrap:wrap;gap:6px;margin:0 4px 6px"></div>
+              <div class="input-box">
+                <textarea id="msg-input" class="msg-input"
+                  placeholder="发消息..." rows="1"></textarea>
+                <div class="input-toolbar">
+                  <div class="toolbar-left">
+                    <button class="tool-btn" title="添加文件" id="btn-attach">＋</button>
+                    <button class="tool-btn" title="语音唤醒：开启后说唤醒词，再说指令即可输入" id="btn-mic">🎤</button>
+                    <button class="tool-btn" title="任务完成后自动语音播报" id="btn-speak">🔈</button>
+                    <button class="tool-btn" title="快捷指令" id="btn-quick">⚡</button>
+                    <span class="tool-sep"></span>
+                    <span class="tool-label" id="current-mode-label" style="cursor:pointer" title="点击切换对话/工作模式">💬 对话</span>
+                  </div>
+                  <div class="toolbar-right">
+                    <select id="model-select" class="model-select" title="选择模型">
+                      <option value="deepseek">DeepSeek</option>
+                      <option value="glm">智谱 GLM</option>
+                      <option value="kimi">Kimi</option>
+                      <option value="llamacpp">本地 llama.cpp</option>
+                      <option value="ollama">本地 Ollama</option>
+                    </select>
+                    <button id="btn-send" class="send-btn" disabled title="发送">
+                      <span class="send-icon">↑</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div class="input-hint">回车发送 · Shift+回车换行 · 本地推理数据不出本机</div>
+            </div>
+
+          </main>
+        </div>
+      </div>
+
+      <!-- Search Palette (Ctrl+K) -->
+      <div id="search-overlay" class="search-overlay hidden">
+        <div class="search-palette">
+          <input id="search-input" class="search-input"
+                 placeholder="搜索任务、工具..." autocomplete="off" />
+          <div id="search-results" class="search-results"></div>
+        </div>
+      </div>
+
+      <!-- Settings Dialog -->
+      <div id="settings-overlay" class="settings-overlay hidden">
+        <div class="settings-card settings-card-lg">
+          <div class="settings-header">
+            <h2>设置</h2>
+            <button id="settings-close" class="titlebar-btn">✕</button>
+          </div>
+          <div class="settings-layout">
+            <div class="settings-nav">
+              <button class="settings-nav-item active" data-tab="general">⚙️ 常规</button>
+              <button class="settings-nav-item" data-tab="memory">🧠 记忆</button>
+              <button class="settings-nav-item" data-tab="sandbox">🛡 沙箱</button>
+              <button class="settings-nav-item" data-tab="skills">🎯 技能</button>
+              <button class="settings-nav-item" data-tab="model">🤖 模型</button>
+              <button class="settings-nav-item" data-tab="remote">📱 远程</button>
+              <button class="settings-nav-item" data-tab="capabilities">🔌 能力</button>
+              <button class="settings-nav-item" data-tab="about">ℹ️ 关于</button>
+            </div>
+            <div class="settings-body">
+              <!-- General tab -->
+              <div class="settings-tab active" data-tab-content="general">
+                <div class="settings-section">
+                  <div class="settings-label">DeepSeek API Key</div>
+                  <input id="setting-api-key" type="password" class="settings-input"
+                         placeholder="sk-..." />
+                  <div class="settings-hint">
+                    从 <a href="https://platform.deepseek.com" target="_blank">platform.deepseek.com</a> 获取
+                  </div>
+                </div>
+                <div class="settings-section">
+                  <div class="settings-label">默认模型</div>
+                  <select id="setting-default-model" class="settings-input">
+                    <option value="deepseek">DeepSeek（推荐）</option>
+                    <option value="glm">智谱 GLM</option>
+                    <option value="kimi">Kimi</option>
+                    <option value="llamacpp">本地 llama.cpp</option>
+                    <option value="ollama">本地 Ollama</option>
                   </select>
-                </label>
-                <button class="button button-primary" type="submit">Create task</button>
-              </form>
-            </section>
-
-            <section class="panel">
-              <div class="panel-heading">
-                <div>
-                  <p class="eyebrow">APPROVAL QUEUE</p>
-                  <h3>Pending approvals</h3>
                 </div>
-                <span id="approval-count" class="count-badge">0</span>
+                <div class="settings-section">
+                  <button id="settings-save" class="btn btn-primary btn-block">保存设置</button>
+                </div>
               </div>
-              <div id="approvals" class="stack-list"></div>
-            </section>
+
+              <!-- Memory tab -->
+              <div class="settings-tab" data-tab-content="memory">
+                <div class="settings-section">
+                  <div class="settings-label">Agent 身份（IDENTITY.md）</div>
+                  <textarea id="memory-identity" class="settings-textarea" rows="4"
+                    placeholder="定义 Agent 的人格和行为方式..."></textarea>
+                </div>
+                <div class="settings-section">
+                  <div class="settings-label">用户画像（USER.md）</div>
+                  <textarea id="memory-user" class="settings-textarea" rows="6"
+                    placeholder="Agent 自动学习的用户偏好..."></textarea>
+                </div>
+                <div class="settings-section">
+                  <div class="settings-label">长期记忆（MEMORY.md）</div>
+                  <textarea id="memory-memory" class="settings-textarea" rows="6"
+                    placeholder="Agent 记住的重要事实..."></textarea>
+                </div>
+                <div class="settings-section">
+                  <button id="memory-save" class="btn btn-primary btn-block">保存记忆</button>
+                  <div class="settings-hint">记忆文件存储在 %LOCALAPPDATA%\zcode\memory\</div>
+                </div>
+              </div>
+
+              <!-- Sandbox tab -->
+              <div class="settings-tab" data-tab-content="sandbox">
+                <div class="settings-section">
+                  <div class="settings-label">可写目录白名单</div>
+                  <div class="settings-hint" style="margin-bottom:12px">
+                    Agent 只能写入以下目录。工作区始终允许。勾选添加常用目录：
+                  </div>
+                  <div id="sandbox-suggested" style="display:flex;flex-direction:column;gap:8px"></div>
+                  <div class="settings-section" style="margin-top:16px">
+                    <div class="settings-label">自定义路径</div>
+                    <input id="sandbox-custom-path" type="text" class="settings-input"
+                           placeholder="D:\projects" style="margin-top:4px" />
+                    <div style="display:flex;gap:8px;margin-top:8px">
+                      <button id="sandbox-add" class="btn btn-ghost btn-sm">＋ 添加</button>
+                      <button id="sandbox-save" class="btn btn-primary btn-sm">保存白名单</button>
+                    </div>
+                  </div>
+                  <div id="sandbox-current" class="model-info" style="margin-top:12px"></div>
+                </div>
+              </div>
+
+              <!-- Skills tab -->
+              <div class="settings-tab" data-tab-content="skills">
+                <div class="settings-section">
+                  <div class="settings-label">可用技能</div>
+                  <div class="settings-hint" style="margin-bottom:12px">
+                    Agent 会自动匹配用户消息到合适的技能。发消息时无需手动选择。
+                  </div>
+                  <div id="skills-list" style="display:flex;flex-direction:column;gap:8px"></div>
+                </div>
+              </div>
+
+              <!-- Model tab -->
+              <div class="settings-tab" data-tab-content="model">
+                <div class="settings-section">
+                  <div class="settings-label">可用 Provider</div>
+                  <div class="model-info">
+                    <div>✅ DeepSeek（deepseek-chat）— 云端</div>
+                    <div>✅ 智谱 GLM（glm-4-flash）— 云端</div>
+                    <div>✅ Kimi（moonshot-v1-8k）— 云端</div>
+                    <div>⚪ llama.cpp（localhost:6880）— 本地</div>
+                    <div>⚪ Ollama（localhost:11434）— 本地</div>
+                  </div>
+                  <div class="settings-hint">在输入框右下角可快速切换当前对话使用的模型</div>
+                </div>
+                <div class="settings-section">
+                  <div class="settings-label">Failover 顺序</div>
+                  <div class="model-info">deepseek → glm → kimi → llamacpp</div>
+                </div>
+              </div>
+
+              <!-- Remote (Telegram) tab — G5 -->
+              <div class="settings-tab" data-tab-content="remote">
+                <div class="settings-section">
+                  <div class="settings-label">📱 Telegram 远程控制</div>
+                  <div class="settings-hint">在 @BotFather 创建 bot 后粘贴 token，即可用手机 Telegram 指挥你的电脑。</div>
+                  <div style="display:flex;gap:8px;margin-top:8px">
+                    <input id="tg-token" type="password" placeholder="粘贴 Bot Token..." style="flex:1;padding:6px 10px;border:1px solid var(--border,#ddd);border-radius:8px;font-size:13px">
+                    <button id="tg-save" class="btn btn-primary btn-sm">保存</button>
+                  </div>
+                </div>
+                <div class="settings-section">
+                  <div class="settings-label">配对</div>
+                  <button id="tg-pair" class="btn btn-ghost btn-sm">生成配对码</button>
+                  <div id="tg-pair-code" style="margin-top:6px;font-size:16px;font-weight:600;color:var(--accent,#4f6ef7)"></div>
+                  <div class="settings-hint">在 Telegram 里给你的 bot 发送 /start 配对码</div>
+                </div>
+                <div class="settings-section">
+                  <div class="settings-label">状态</div>
+                  <div id="tg-status" style="font-size:13px">检查中...</div>
+                </div>
+              </div>
+
+              <!-- Capabilities tab (G10: API slots + templates) -->
+              <div class="settings-tab" data-tab-content="capabilities">
+                <div class="settings-section">
+                  <div class="settings-label">🔌 API 能力槽位</div>
+                  <div class="settings-hint">粘贴 API 文档，LLM 自动提取配置生成槽位。助手即可调用该 API。</div>
+                  <textarea id="slot-doc" rows="4" placeholder="粘贴 API 文档（Base URL、认证方式、接口说明...）" style="width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#ddd);border-radius:8px;font-size:12px;font-family:monospace"></textarea>
+                  <button id="slot-generate" class="btn btn-primary btn-sm" style="margin-top:6px">🔍 自动生成槽位</button>
+                  <div id="slot-list" style="margin-top:10px"></div>
+                </div>
+                <div class="settings-section">
+                  <div class="settings-label">📋 任务模板</div>
+                  <div class="settings-hint">从成功任务一键创建的模板，▶ 按钮可带变量重跑。</div>
+                  <div id="template-list" style="margin-top:6px"></div>
+                </div>
+              </div>
+
+              <!-- About tab -->
+              <div class="settings-tab" data-tab-content="about">
+                <div class="settings-section">
+                  <div style="text-align:center;padding:20px 0">
+                    <div style="font-size:48px">⚡</div>
+                    <div style="font-size:20px;font-weight:700;margin-top:8px">SuperSelf Agent</div>
+                    <div class="muted" style="font-size:12px;margin-top:4px" id="about-version">v3.11 · 本地优先 AI 助手</div>
+                  </div>
+                  <div class="model-info">
+                    <div>🔒 数据不出本机</div>
+                    <div>🛡 审批链 + 审计哈希链 + 检查点回滚</div>
+                    <div>🧠 分层记忆 + 节点库 + 文档 RAG</div>
+                    <div>🔧 <span id="about-tools">63</span> 个工具</div>
+                    <div>📱 Telegram 远程控制</div>
+                    <div>⏰ 心跳巡检 + 每日简报</div>
+                    <div>🎬 任务回放 + 分叉</div>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
+        </div>
+      </div>
 
-          <section class="panel tasks-panel">
-            <div class="panel-heading">
-              <div>
-                <p class="eyebrow">TASK TIMELINE</p>
-                <h3>Recent tasks</h3>
-              </div>
-              <span id="task-count" class="count-badge">0</span>
-            </div>
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Goal</th>
-                    <th>Status</th>
-                    <th>Created</th>
-                    <th aria-label="Actions"></th>
-                  </tr>
-                </thead>
-                <tbody id="tasks"></tbody>
-              </table>
-            </div>
-          </section>
+      <!-- Toast Container -->
+      <div class="toast-container"></div>
 
-          <section id="task-detail-panel" class="panel tasks-panel hidden">
-            <div class="panel-heading">
-              <div>
-                <p class="eyebrow">TASK DETAIL</p>
-                <h3 id="task-detail-title">Task</h3>
-              </div>
-              <button id="task-detail-close" class="button button-secondary button-small" type="button">Close</button>
-            </div>
-            <div id="task-detail"></div>
-          </section>
-
-          <section class="panel tasks-panel">
-            <div class="panel-heading">
-              <div>
-                <p class="eyebrow">RECONCILIATION</p>
-                <h3>Unknown outcomes</h3>
-              </div>
-              <span id="unknown-count" class="count-badge">0</span>
-            </div>
-            <div id="unknown-outcomes" class="stack-list stack-list-tall"></div>
-          </section>
-
-          <section id="effect-detail-panel" class="panel tasks-panel hidden">
-            <div class="panel-heading">
-              <div>
-                <p class="eyebrow">EFFECT DETAIL</p>
-                <h3 id="effect-detail-title">Effect</h3>
-              </div>
-              <button id="effect-detail-close" class="button button-secondary button-small" type="button">Close</button>
-            </div>
-            <div id="effect-detail"></div>
-          </section>
-        </section>
-      </main>
-
-      <footer>
-        <span id="message" role="status" aria-live="polite">Starting local control-core...</span>
-      </footer>
     </div>
   </body>
 </html>

@@ -1,0 +1,229 @@
+/* ═══════════════════════════════════════════════════════════════
+   SuperSelf Agent — 墨青·青瓷 设计语言（batch 22, U-T1）
+   主题=完整设计语言对象（Hermes 模式）：同一套 token 名，三套取值。
+     light   = 签名主题「宣纸」(默认)
+     dark    = 签名主题「墨蓝」
+     classic = 旧豆包浅色（保留兜底）
+   ── WCAG 对比度审计（OpenClaw 模式，实测值对 bg-app）─────────
+   宣纸 #F7F5F0: text-primary #1C2B2B ≈13:1 ✅AAA | secondary #5A6B6B
+     ≈5.3:1 ✅AA | tertiary #8A9797 ≈2.8:1 ⚠仅装饰/大字
+     accent #2E8B8B ≈3.5:1（大元素/图标 ✅；正文链接用 --accent-hover
+     #257272 ≈4.8:1 ✅AA）| warm #D96C2F ≈3.0:1 ⚠大元素/高亮用
+   墨蓝 #101A1E: text-primary #E8EDEB ≈14:1 ✅AAA | secondary #9DAFB0
+     ≈7.5:1 ✅AAA | accent #4FB3A9 ≈6.7:1 ✅AA（可作正文链接）
+   classic #FFFFFF: #1A1A1F ≈17:1 | #2563EB ≈4.5:1 ✅AA
+   ═══════════════════════════════════════════════════════════════ */
+
+/* ── 签名主题「宣纸」(light, 默认) ───────────────────────────────── */
+:root,
+:root[data-theme="light"] {
+  --bg-app: #f7f5f0;
+  --bg-sidebar: #f1eee7;
+  --bg-surface: #ffffff;
+  --bg-hover: #efece4;
+  --bg-active: #e8e4d9;
+  --bg-input: #efede6;
+  --bg-elevated: #ffffff;
+
+  /* JS 弹窗补丁变量（quick menu / notif panel / ui.card / form 卡）*/
+  --bg-1: #ffffff;
+  --bg-2: #efece4;
+  --muted: #5a6b6b;
+
+  --border: #e5e0d6;
+  --border-light: #efebe2;
+  --border-strong: #d4cec0;
+
+  --text-primary: #1c2b2b;
+  --text-secondary: #5a6b6b;
+  --text-tertiary: #8a9797;
+  --text-inverse: #f7f5f0;
+
+  /* 双 accent 语义：cool=结构/可点击（青瓷），warm=活动/AI 进行中（朱橙）*/
+  --accent: #2e8b8b;
+  --accent-hover: #257272;
+  --accent-bg: #e5f0ef;
+  --accent-border: #b3d4d1;
+  --accent-warm: #d96c2f;
+  --accent-warm-bg: #f8e9dd;
+
+  --success: #3e9b6e;
+  --success-bg: #e8f4ee;
+  --warning: #c98a1b;
+  --warning-bg: #faf3e3;
+  --danger: #c24a3b;
+  --danger-bg: #f9ebe9;
+  --info: #4a7fb5;
+  --info-bg: #e9f1f8;
+
+  --shadow-sm: 0 1px 2px rgba(60, 55, 45, 0.05);
+  --shadow-md: 0 4px 12px rgba(60, 55, 45, 0.08);
+  --shadow-lg: 0 12px 32px rgba(60, 55, 45, 0.12);
+
+  --scrollbar-thumb: rgba(28, 43, 43, 0.18);
+  --scrollbar-thumb-hover: rgba(28, 43, 43, 0.30);
+  --scrollbar-track: transparent;
+
+  --titlebar-height: 38px;
+  --sidebar-width: 260px;
+}
+
+/* ── 签名主题「墨蓝」(dark) ──────────────────────────────────────── */
+:root[data-theme="dark"] {
+  --bg-app: #101a1e;
+  --bg-sidebar: #0d151a;
+  --bg-surface: #16232a;
+  --bg-hover: #1c2c34;
+  --bg-active: #233640;
+  --bg-input: #162027;
+  --bg-elevated: #1c2c34;
+
+  --bg-1: #16232a;
+  --bg-2: #1c2c34;
+  --muted: #9dafb0;
+
+  --border: #263840;
+  --border-light: #1e2d34;
+  --border-strong: #34494f;
+
+  --text-primary: #e8edeb;
+  --text-secondary: #9dafb0;
+  --text-tertiary: #6e8082;
+  --text-inverse: #101a1e;
+
+  --accent: #4fb3a9;
+  --accent-hover: #63c4ba;
+  --accent-bg: rgba(79, 179, 169, 0.13);
+  --accent-border: rgba(79, 179, 169, 0.35);
+  --accent-warm: #e8874f;
+  --accent-warm-bg: rgba(232, 135, 79, 0.14);
+
+  --success: #4cbf8b;
+  --success-bg: rgba(76, 191, 139, 0.12);
+  --warning: #d9a441;
+  --warning-bg: rgba(217, 164, 65, 0.13);
+  --danger: #e06b5e;
+  --danger-bg: rgba(224, 107, 94, 0.13);
+  --info: #6fa3d8;
+  --info-bg: rgba(111, 163, 216, 0.12);
+
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.30);
+  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.45);
+
+  --scrollbar-thumb: rgba(157, 175, 176, 0.18);
+  --scrollbar-thumb-hover: rgba(157, 175, 176, 0.32);
+  --scrollbar-track: transparent;
+}
+
+/* ── 经典主题「豆包」(classic, 旧浅色兜底) ───────────────────────── */
+:root[data-theme="classic"] {
+  --bg-app: #ffffff;
+  --bg-sidebar: #f7f7f8;
+  --bg-surface: #ffffff;
+  --bg-hover: #f0f0f1;
+  --bg-active: #e8e8ea;
+  --bg-input: #f4f4f5;
+  --bg-elevated: #ffffff;
+
+  --bg-1: #ffffff;
+  --bg-2: #f0f0f1;
+  --muted: #71717a;
+
+  --border: #e5e5e8;
+  --border-light: #f0f0f2;
+  --border-strong: #d4d4d8;
+
+  --text-primary: #1a1a1f;
+  --text-secondary: #52525b;
+  --text-tertiary: #a1a1aa;
+  --text-inverse: #ffffff;
+
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-bg: #eff6ff;
+  --accent-border: #bfdbfe;
+  --accent-warm: #d97706;
+  --accent-warm-bg: #fffbeb;
+
+  --success: #059669;
+  --success-bg: #ecfdf5;
+  --warning: #d97706;
+  --warning-bg: #fffbeb;
+  --danger: #dc2626;
+  --danger-bg: #fef2f2;
+  --info: #0284c7;
+  --info-bg: #f0f9ff;
+
+  --shadow-sm: 0 1px 2px rgba(0,0,0,0.04);
+  --shadow-md: 0 4px 12px rgba(0,0,0,0.06);
+  --shadow-lg: 0 12px 32px rgba(0,0,0,0.08);
+
+  --scrollbar-thumb: rgba(0,0,0,0.15);
+  --scrollbar-thumb-hover: rgba(0,0,0,0.25);
+  --scrollbar-track: transparent;
+}
+
+/* ── 共享 token（全主题通用）────────────────────────────────────── */
+:root {
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI",
+    "HarmonyOS Sans SC", "MiSans", "PingFang SC", "Microsoft YaHei",
+    "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", "Cascadia Code", Consolas,
+    "Courier New", monospace;
+
+  --font-xs: 11px;
+  --font-sm: 13px;
+  --font-md: 14px;
+  --font-lg: 16px;
+  --font-xl: 20px;
+  --font-2xl: 28px;
+  --font-3xl: 36px;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-pill: 999px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* U-T1 补齐缺口：层级/焦点/动效/密度（此前 JS 硬编码 999/1000）*/
+  --z-dropdown: 100;
+  --z-popover: 200;
+  --z-modal: 300;
+  --z-toast: 400;
+
+  --focus-ring: 0 0 0 2px var(--accent-bg), 0 0 0 1px var(--accent);
+
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+  --dur-slow: 320ms;
+  --ease-fast: 120ms ease;      /* legacy alias（components.css 在用）*/
+  --ease-normal: 200ms ease;    /* legacy alias */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-expo: cubic-bezier(0.19, 1, 0.22, 1);
+
+  --lh-body: 1.55;              /* 密度：正文行高（紧凑模式后续批可切换）*/
+
+  --titlebar-height: 38px;
+  --sidebar-width: 260px;
+}
+
+/* ── 无障碍：系统级减少动效（Codex MotionMode 降级模式）─────────── */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

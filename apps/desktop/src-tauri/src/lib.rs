@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 const PIPE_PATH: &str = r"\\.\pipe\zcode-control-core-v1";
 const PROTOCOL_VERSION: u32 = 1;
@@ -498,6 +498,87 @@ fn http_via_sidecar(
         .ipc_request("http.request", Value::Object(params))
 }
 
+fn close_stream(controller: &SidecarController, stream_id: &str) -> Result<Value, String> {
+    let mut params = Map::new();
+    params.insert("stream_id".to_string(), Value::String(stream_id.to_string()));
+    controller.ipc_request("http.stream.close", Value::Object(params))
+}
+
+/// Streaming variant of http_via_sidecar for SSE endpoints.
+///
+/// Opens a server-side stream (the sidecar buffers response lines on a
+/// worker thread), then polls them over the named pipe and re-emits each
+/// line as a Tauri event: `http-stream-{stream_id}` per chunk and
+/// `http-stream-{stream_id}-done` at the end. The client supplies the
+/// stream_id so it can subscribe before invoking. Sync commands run on a
+/// dedicated thread, so the blocking poll loop is fine here.
+#[tauri::command]
+fn http_stream_via_sidecar(
+    app: tauri::AppHandle,
+    method: String,
+    path: String,
+    body: Option<Value>,
+    headers: Option<BTreeMap<String, String>>,
+    stream_id: String,
+    state: State<'_, Arc<SidecarController>>,
+) -> Result<Value, String> {
+    let controller = state.inner().as_ref();
+    let mut params = Map::new();
+    params.insert("method".to_string(), Value::String(method));
+    params.insert("path".to_string(), Value::String(path));
+    if let Some(body) = body {
+        params.insert("body".to_string(), body);
+    }
+    if let Some(headers) = headers {
+        params.insert(
+            "headers".to_string(),
+            serde_json::to_value(headers).map_err(|error| error.to_string())?,
+        );
+    }
+    params.insert("stream_id".to_string(), Value::String(stream_id.clone()));
+
+    let open = controller.ipc_request("http.stream.open", Value::Object(params))?;
+    let negotiated = open
+        .get("stream_id")
+        .and_then(Value::as_str)
+        .unwrap_or(stream_id.as_str())
+        .to_string();
+    let event_base = format!("http-stream-{}", negotiated);
+    let done_event = format!("{}-done", event_base);
+
+    loop {
+        thread::sleep(Duration::from_millis(40));
+        let mut poll_params = Map::new();
+        poll_params.insert("stream_id".to_string(), Value::String(negotiated.clone()));
+        let poll = match controller.ipc_request("http.stream.poll", Value::Object(poll_params)) {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = app.emit(&done_event, json!({ "error": error }));
+                let _ = close_stream(controller, &negotiated);
+                return Ok(json!({ "stream_id": negotiated, "aborted": true }));
+            }
+        };
+        if let Some(lines) = poll.get("lines").and_then(Value::as_array) {
+            for line in lines {
+                if let Some(text) = line.as_str() {
+                    let _ = app.emit(&event_base, text);
+                }
+            }
+        }
+        if poll.get("done").and_then(Value::as_bool).unwrap_or(true) {
+            let error = poll
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .map(|text| text.to_string());
+            let _ = app.emit(&done_event, json!({ "error": error }));
+            let _ = close_stream(controller, &negotiated);
+            break;
+        }
+    }
+    Ok(json!({ "stream_id": negotiated }))
+}
+
 fn resolve_sidecar() -> (String, PathBuf) {
     let python = env::var("ZCODE_PYTHON").unwrap_or_else(|_| "python".to_string());
     let source_sidecar = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -537,7 +618,11 @@ pub fn run() {
     tauri::Builder::default()
         .manage(controller)
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![sidecar_status, http_via_sidecar])
+        .invoke_handler(tauri::generate_handler![
+            sidecar_status,
+            http_via_sidecar,
+            http_stream_via_sidecar
+        ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { .. } = event {
                 let state = window.app_handle().state::<Arc<SidecarController>>();
