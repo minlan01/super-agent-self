@@ -50,7 +50,17 @@ foreach ($stalePath in $stalePaths) {
     throw "refusing to remove a build path outside ${outputPath}: $resolvedStale"
   }
   if (Test-Path -LiteralPath $resolvedStale) {
-    Remove-Item -LiteralPath $resolvedStale -Recurse -Force
+    # An orphaned cl.exe from a killed build can hold .obj files open briefly; retry before giving up.
+    foreach ($attempt in 1..6) {
+      try {
+        Remove-Item -LiteralPath $resolvedStale -Recurse -Force -ErrorAction Stop
+        break
+      } catch {
+        if ($attempt -eq 6 -or $_.Exception.Message -notmatch 'being used by another process|cannot access|denied') { throw }
+        Write-Warning "stale build path busy (attempt $attempt/6), waiting 10s: $resolvedStale"
+        Start-Sleep -Seconds 10
+      }
+    }
   }
 }
 
@@ -163,7 +173,7 @@ try {
     --include-windows-runtime-dlls=no `
     --assume-yes-for-downloads `
     $sourcePath
-  if ($LASTEXITCODE -ne 0) { throw 'Nuitka sidecar build failed' }
+  if ($LASTEXITCODE -ne 0) { throw "Nuitka sidecar build failed (nuitka exit code $LASTEXITCODE)" }
 }
 finally {
   Pop-Location
