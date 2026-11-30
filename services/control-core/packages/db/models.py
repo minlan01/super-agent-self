@@ -970,7 +970,8 @@ class ApprovalRequestModel(_TimestampMixin, Base):
 
     Resolution rules:
       - Approver identity comes from server-side ActorScope (not client).
-      - Requester cannot self-approve (even if quorum=1).
+      - Requester cannot self-approve (even if quorum=1), except in the
+        personal edition with quorum=1 (single-user desktop; see ApprovalService).
       - Key content change (args/policy/security digest) invalidates old request.
       - On APPROVED: GrantIssuer issues a Grant bound to this resolution.
     """

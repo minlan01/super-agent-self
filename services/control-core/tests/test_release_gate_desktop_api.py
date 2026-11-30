@@ -3,7 +3,8 @@
 Covers the manual's mandatory acceptance surface:
   - 参数脱敏: task detail + approval snapshot redact credential material
   - 租户隔离: cross-tenant task/approval/effect access returns 404
-  - 自批准 403: requester cannot vote on own request (HTTP level)
+  - 自批准 403: requester cannot vote on own request (HTTP level);
+    personal edition + quorum=1 is the sole exception (200)
   - 重复投票 409: second vote by the same principal is rejected (HTTP level)
   - Effect 终态不可逆: re-reconcile returns 409; detail exposes
     before_hash/after_hash + dispatch history for the desktop view.
@@ -99,9 +100,9 @@ def app_and_db():
     yield app, SessionFactory, holder
 
 
-def _seed_task_with_secret_step(db, tenant_id="t1"):
+def _seed_task_with_secret_step(db, tenant_id="t1", edition=Edition.ENTERPRISE):
     task = Task(
-        tenant_id=tenant_id, user_id="alice", edition=Edition.ENTERPRISE,
+        tenant_id=tenant_id, user_id="alice", edition=edition,
         goal="file.read acceptance", status=TaskStatus.PENDING,
         risk_level=RiskLevel.HIGH,
     )
@@ -276,6 +277,22 @@ class TestApprovalVoting:
             json={"decision": "approve"},
         )
         assert resp.status_code == 403
+
+    def test_self_approval_personal_200(self, app_and_db):
+        """Personal-edition task + quorum=1: requester may approve own request."""
+        app, sf, holder = app_and_db
+        db = sf()
+        _, step_id = _seed_task_with_secret_step(db, edition=Edition.PERSONAL)
+        req_id = _seed_approval(db, step_id, requester="alice")
+        db.close()
+
+        holder["current"] = holder["alice"]
+        resp = TestClient(app).post(
+            f"/api/v1/gateway-approvals/{req_id}/vote",
+            json={"decision": "approve"},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["accepted"] is True
 
     def test_duplicate_vote_409(self, app_and_db):
         app, sf, holder = app_and_db

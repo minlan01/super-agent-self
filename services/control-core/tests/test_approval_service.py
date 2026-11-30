@@ -61,6 +61,40 @@ class TestApprovalService:
                 decision=VoteDecision.APPROVE,
             )
 
+    def test_self_approve_allowed_personal_quorum1(self, db_session):
+        """Personal edition opts in: requester may approve own quorum=1 request."""
+        svc = self._svc(db_session)
+        req = self._create_request(svc, requester="alice")  # required_quorum=1
+        vote = svc.cast_vote(
+            request_id=req.request_id,
+            voter_principal_id="alice",  # same as requester
+            decision=VoteDecision.APPROVE,
+            allow_self_approval=True,
+        )
+        assert vote.accepted is True
+        assert vote.vote_id
+        # Single-user flow no longer deadlocks: the lone self-vote resolves.
+        assert svc.resolve(req.request_id).status == ApprovalRequestStatus.APPROVED
+
+    def test_self_approve_rejected_even_allowed_when_quorum_gt1(self, db_session):
+        """allow_self_approval never bypasses the check when quorum > 1."""
+        svc = self._svc(db_session)
+        req = svc.create_request(
+            tenant_id="t1", step_run_id="s1", tool_name="file.delete",
+            normalized_args_hash="a" * 64, risk_level="critical",
+            resource_scope={}, policy_digest="p" * 64,
+            security_context_digest="sc" * 32,
+            requester_principal_id="alice",
+            required_quorum=2,
+        )
+        with pytest.raises(SelfApprovalError):
+            svc.cast_vote(
+                request_id=req.request_id,
+                voter_principal_id="alice",  # same as requester
+                decision=VoteDecision.APPROVE,
+                allow_self_approval=True,
+            )
+
     def test_different_user_can_vote(self, db_session):
         svc = self._svc(db_session)
         req = self._create_request(svc, requester="alice")

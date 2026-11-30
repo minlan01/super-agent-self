@@ -14,6 +14,8 @@ Security:
   - Voter identity comes from ActorScope (server-side JWT), never from
     request body (anti-forgery, spec §2.3).
   - Self-approval is rejected by ApprovalService (SelfApprovalError).
+    Sole exception: the request's task is personal edition AND quorum == 1
+    (see ``_allow_self_approval``).
 """
 
 from __future__ import annotations
@@ -56,6 +58,35 @@ def _approval_response(req, db: Session, tenant_id: str) -> ApprovalRequestRespo
     if step is not None and step.tenant_id == tenant_id and step.args:
         resp.sanitized_args = sanitize_args(step.args)
     return resp
+
+
+def _allow_self_approval(req, db: Session) -> bool:
+    """Whether the requester may approve their own ``req`` (personal edition).
+
+    Edition is taken from the request's step -> task: ``Task.edition`` is the
+    runtime-authoritative value (same source routes/tasks.py hands to the
+    orchestrator).  Requests whose step has no TaskStep/Task row (legacy/API
+    fixtures) fall back to the app-level ``config`` edition.  Anything that
+    cannot be resolved to ``personal`` fails closed.  ApprovalService still
+    requires ``required_quorum == 1`` on top of this.
+    """
+    from packages.config import get_settings
+    from packages.db.models import Edition, TaskStep
+
+    edition = None
+    step = db.get(TaskStep, req.step_run_id)
+    if step is not None and step.task is not None:
+        edition = step.task.edition
+
+    if edition is None:
+        # App-level fallback.  Settings.edition is a free-form str: coerce
+        # defensively and treat unknown values as enterprise (strict).
+        try:
+            edition = Edition(str(getattr(get_settings(), "edition", "")).lower())
+        except ValueError:
+            edition = Edition.ENTERPRISE
+
+    return edition == Edition.PERSONAL
 
 
 # ── Request/Response schemas ──────────────────────────────────────────────
@@ -199,12 +230,21 @@ def cast_vote(
     """
     svc = ApprovalService(db)
 
+    # Self-approval is only permitted for personal-edition tasks, and only
+    # with quorum == 1 (that part ApprovalService enforces).
+    from packages.db.repositories.approval_request_repo import (
+        ApprovalRequestRepository,
+    )
+    req = ApprovalRequestRepository.get_by_id(db, request_id)
+    allow_self_approval = req is not None and _allow_self_approval(req, db)
+
     try:
         result = svc.cast_vote(
             request_id=request_id,
             voter_principal_id=scope.principal_id,
             decision=body.decision,
             reason=body.reason,
+            allow_self_approval=allow_self_approval,
         )
     except SelfApprovalError as e:
         raise HTTPException(status_code=403, detail=str(e))

@@ -12,7 +12,15 @@ from sqlalchemy.pool import StaticPool
 
 from packages.approval.approval_service import ApprovalService
 from packages.auth.actor_scope import ActorScope
-from packages.db.models import Base
+from packages.db.models import (
+    Base,
+    Edition,
+    RiskLevel,
+    StepStatus,
+    Task,
+    TaskStep,
+    TaskStatus,
+)
 from packages.db.session import Base as AppBase
 
 
@@ -46,7 +54,7 @@ def app_and_db():
     )
     scope_holder = {"current": alice, "alice": alice, "bob": bob}
 
-    from apps.api_server.dependencies import get_db, get_current_actor_scope
+    from apps.api_server.dependencies import get_current_actor_scope, get_db
     from apps.api_server.routes.gateway_approvals import router
 
     def _override_db():
@@ -78,6 +86,29 @@ def _seed_request(db, requester="alice", step="s1"):
     )
     db.commit()
     return req.request_id
+
+
+def _seed_task_step(db, edition):
+    """Create a Task + one TaskStep with the given edition; return the step id.
+
+    The route resolves self-approval eligibility from step -> task.edition,
+    so edition is controlled through seed data, never a hard-coded switch.
+    """
+    task = Task(
+        tenant_id="t1", user_id="alice", edition=edition,
+        goal="self-approval edition test", status=TaskStatus.PENDING,
+    )
+    db.add(task)
+    db.flush()
+    step = TaskStep(
+        tenant_id="t1", task_id=task.id, step_order=0,
+        tool_name="file.delete", args={"path": "/workspace/x.txt"},
+        risk_level=RiskLevel.HIGH, requires_approval=True,
+        status=StepStatus.PENDING,
+    )
+    db.add(step)
+    db.commit()
+    return step.id
 
 
 class TestGatewayApprovalsAPI:
@@ -112,7 +143,10 @@ class TestGatewayApprovalsAPI:
     def test_self_approve_rejected_403(self, app_and_db):
         app, sf, holder = app_and_db
         db = sf()
-        req_id = _seed_request(db, step="s3")  # requester = alice
+        # Seed a real enterprise task so the 403 comes from step -> task.edition,
+        # not from the app.yaml fallback (which would flip if app.yaml went personal).
+        step_id = _seed_task_step(db, edition=Edition.ENTERPRISE)
+        req_id = _seed_request(db, step=step_id)  # requester = alice
         db.close()
 
         holder["current"] = holder["alice"]  # alice votes on own request
@@ -123,6 +157,23 @@ class TestGatewayApprovalsAPI:
         )
         assert resp.status_code == 403
         assert "cannot" in resp.json()["detail"].lower()
+
+    def test_self_approve_personal_200(self, app_and_db):
+        """Personal-edition task + quorum=1: requester may approve own request."""
+        app, sf, holder = app_and_db
+        db = sf()
+        step_id = _seed_task_step(db, edition=Edition.PERSONAL)
+        req_id = _seed_request(db, step=step_id)  # requester = alice
+        db.close()
+
+        holder["current"] = holder["alice"]  # alice votes on own request
+        client = TestClient(app)
+        resp = client.post(
+            f"/api/v1/gateway-approvals/{req_id}/vote",
+            json={"decision": "approve"},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["accepted"] is True
 
     def test_resolve_after_quorum(self, app_and_db):
         app, sf, holder = app_and_db
