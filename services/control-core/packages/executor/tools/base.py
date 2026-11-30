@@ -50,6 +50,46 @@ class ToolBase(ABC):
         """Execute the tool with given args and context."""
         ...
 
+    async def safe_execute(self, args: dict[str, Any], context: "ExecutionContext") -> ToolResult:
+        """Execute with security pre-checks and post-redaction."""
+        # URL safety for web tools
+        if self.category in ("web", "browser"):
+            for key in ("url", "link", "href"):
+                val = args.get(key, "")
+                if val and isinstance(val, str):
+                    try:
+                        from packages.security.url_safety import check_url_safety
+                        ok, why = check_url_safety(val)
+                        if not ok:
+                            return ToolResult(success=False, error="URL blocked: " + why)
+                    except ImportError:
+                        pass
+
+        # Threat scan for high-risk system commands
+        if self.risk_level in ("high", "medium"):
+            cmd = args.get("command", "") or args.get("cmd", "")
+            if cmd and isinstance(cmd, str):
+                try:
+                    from packages.security.threat_patterns import is_dangerous_command
+                    danger, why = is_dangerous_command(cmd)
+                    if danger:
+                        return ToolResult(success=False, error="Threat detected: " + why)
+                except ImportError:
+                    pass
+
+        # Execute the actual tool
+        result = await self.execute(args, context)
+
+        # Redact secrets from output
+        if result.output and isinstance(result.output, str):
+            try:
+                from packages.security.spill_safety import redact_secrets
+                result.output = redact_secrets(result.output)
+            except ImportError:
+                pass
+
+        return result
+
 
 @dataclass
 class ExecutionContext:

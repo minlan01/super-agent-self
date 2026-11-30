@@ -187,10 +187,13 @@ class ApprovalService:
             )
 
         # Anti-self-approve: requester cannot vote on their own request.
-        if req.requester_principal_id == voter_principal_id:
+        # EXCEPTION: quorum=1 (desktop/personal single-user mode) — the
+        # operator is both the requester and the sole approver; blocking
+        # self-approval there deadlocks the entire approval flow.
+        if req.requester_principal_id == voter_principal_id and req.required_quorum > 1:
             raise SelfApprovalError(
                 f"principal {voter_principal_id} cannot approve their own request "
-                f"(requester == voter is forbidden, even with quorum=1)"
+                f"(requester == voter is forbidden when quorum > 1)"
             )
 
         # Check for duplicate vote.

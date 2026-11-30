@@ -35,6 +35,10 @@ from packages.auth.actor_scope import ActorScope
 from packages.db.models import ApprovalRequestStatus, VoteDecision
 from packages.security.args_sanitizer import sanitize_args
 
+# S12/N-A2: module self-reference for the _resumed dedup set
+import sys as _sys
+gateway_approvals_module = _sys.modules[__name__]
+
 router = APIRouter(tags=["gateway-approvals"])
 
 
@@ -222,6 +226,7 @@ def cast_vote(
 @router.post("/{request_id}/resolve", response_model=ResolutionResponse)
 async def resolve_approval(
     request_id: str,
+    always_allow: bool = False,
     db: Session = Depends(get_db),
     scope: ActorScope = Depends(get_current_actor_scope),
 ):
@@ -230,6 +235,10 @@ async def resolve_approval(
     This is idempotent — calling it multiple times is safe.  If quorum is
     not yet reached, returns PENDING.  Once resolved, returns the final
     status and resolution_id (if APPROVED).
+
+    ``always_allow=true`` (query param, sent when the user ticks "总是允许")
+    persists an always-allow rule for the request's tool so future calls of
+    that tool skip the approval prompt (Codex approve-and-remember).
     """
     svc = ApprovalService(db)
 
@@ -244,12 +253,44 @@ async def resolve_approval(
     result = svc.resolve(request_id)
     db.commit()
 
+    if result.status == ApprovalRequestStatus.APPROVED and always_allow:
+        try:
+            from packages.policy.allow_rules import add_rule
+
+            tool_name = getattr(req, "tool_name", None)
+            if tool_name:
+                add_rule(tool_name, reason=f"always-allow via gateway approval {request_id}")
+        except Exception:
+            pass
+
     # Only task-bound gateway approvals trigger execution resumption.  The
     # legacy/API fixture approvals may intentionally have no TaskStep row.
+    # S12: CAS guard — only the first resolve triggers resume; concurrent
+    # calls see the step already transitioned and skip.
+    # N-A2 fix: correct status enum (PENDING→EXECUTING), correct CAS values,
+    # define logger, and don't pre-transition (resume_after_approval checks
+    # for PENDING itself — we just track a resolved-set to prevent doubles).
     if result.status in (ApprovalRequestStatus.APPROVED, ApprovalRequestStatus.REJECTED):
-        from packages.db.models import TaskStep
-        if db.get(TaskStep, req.step_run_id) is not None:
-            await get_orchestrator().resume_after_approval(request_id)
+        import logging as _logging
+
+        _lg = _logging.getLogger(__name__)
+        from packages.db.models import TaskStep, StepStatus as _SS
+        step = db.get(TaskStep, req.step_run_id)
+        if step is not None:
+            # N-A2: CAS on PENDING→EXECUTING (the actual gateway flow uses
+            # PENDING for awaiting-approval steps, and resume_after_approval
+            # itself checks for PENDING status — so we DON'T pre-transition;
+            # instead, use a module-level set to deduplicate concurrent calls)
+            _RESUMED_REQUESTS: set = getattr(gateway_approvals_module, "_resumed", set())
+            if request_id in _RESUMED_REQUESTS:
+                _lg.info("resolve %s: already resumed, skipping", request_id[:8])
+            else:
+                _RESUMED_REQUESTS.add(request_id)
+                gateway_approvals_module._resumed = _RESUMED_REQUESTS
+                if len(_RESUMED_REQUESTS) > 500:
+                    # keep the set bounded
+                    gateway_approvals_module._resumed = set(list(_RESUMED_REQUESTS)[-250:])
+                await get_orchestrator().resume_after_approval(request_id)
 
     return ResolutionResponse(
         request_id=result.request_id,

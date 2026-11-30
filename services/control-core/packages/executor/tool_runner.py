@@ -160,12 +160,28 @@ class ToolRunner:
             raise
         except Exception as e:
             logger.exception("Tool execution error: %s - %s", tool_name, e)
+            # S16: sanitize error text before it reaches the LLM / audit log
+            safe_error = _sanitize_error(str(e))
             await self._db_update_step(step_id, TaskStepUpdate(
-                status=StepStatus.FAILED, error=str(e)
+                status=StepStatus.FAILED, error=safe_error
             ), db)
             await self._db_create_audit(AuditEventCreate(
                 task_id=task_id, step_id=step_id,
                 event_type=AuditEventType.STEP_FAILED,
-                detail={"tool_name": tool_name, "error": str(e)},
+                detail={"tool_name": tool_name, "error": safe_error},
             ), db)
-            return ToolResult(success=False, error=str(e))
+            return ToolResult(success=False, error=safe_error)
+
+
+def _sanitize_error(text: str) -> str:
+    """S16: strip internal paths, hostnames, and stack frames from tool
+    error messages before they reach the LLM or audit log."""
+    import re
+
+    # file paths → <path>
+    text = re.sub(r"[A-Za-z]:[\\/][^\s\"']+", "<path>", text)
+    # URLs → <url>
+    text = re.sub(r"https?://\S+", "<url>", text)
+    # stack frame lines
+    text = re.sub(r'File "[^"]+", line \d+', "File <path>", text)
+    return text[:400]

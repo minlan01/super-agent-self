@@ -67,6 +67,29 @@ def list_approvals(
     )
 
 
+@router.get("/allow-rules/list", dependencies=[Depends(require_permission("approvals", "read"))])
+def list_allow_rules():
+    """List persisted always-allow rules (user-approved approval exemptions)."""
+    from packages.policy.allow_rules import list_rules
+
+    return {"success": True, "data": list_rules()}
+
+
+@router.delete(
+    "/allow-rules/{tool_name}",
+    response_model=ResponseBase,
+    dependencies=[Depends(require_permission("approvals", "write"))],
+)
+def delete_allow_rule(tool_name: str):
+    """Remove an always-allow rule — the tool asks for approval again."""
+    from packages.policy.allow_rules import remove_rule
+
+    removed = remove_rule(tool_name)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    return ResponseBase(message=f"Always-allow rule removed for {tool_name}")
+
+
 @router.get("/{approval_id}", response_model=TaskExecutionResponse, dependencies=[Depends(require_permission("approvals", "read"))])
 def get_approval(approval_id: str, db: Session = Depends(get_db)):
     """Get approval detail."""
@@ -97,6 +120,21 @@ def resolve_approval(
     resolved = ApprovalRepository.resolve(db, approval_id, body)
     if resolved is None:
         raise HTTPException(status_code=409, detail="Approval was already resolved by another request")
+
+    # Always-allow persistence (Codex approve-and-remember): resolve the
+    # step's tool name via the approval's target and store the rule.
+    if body.approved and getattr(body, "always_allow", False):
+        try:
+            from packages.db.models import TaskStep
+            from packages.policy.allow_rules import add_rule
+
+            step = db.get(TaskStep, approval.target_id)
+            tool_name = getattr(step, "tool_name", None)
+            if tool_name:
+                add_rule(tool_name, reason=f"always-allow via approval {approval_id}")
+        except Exception:
+            pass
+
     AuditRepository.create(db, AuditEventCreate(
         event_type=AuditEventType.APPROVAL_GRANTED if body.approved else AuditEventType.APPROVAL_REJECTED,
         actor=body.approved_by,

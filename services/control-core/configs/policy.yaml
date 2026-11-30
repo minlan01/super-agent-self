@@ -1,35 +1,70 @@
+# Policy configuration — Hermes-inspired model.
+#
+# Design principle (from Hermes Agent's approval.py):
+#   Ordinary file writes are ALLOWED by default. Only genuinely dangerous
+#   operations require approval: recursive deletes, system config writes,
+#   encoded command execution, and shell escape patterns.
+#
+# Path security:
+#   - Sensitive system paths are always blocked (Windows/Linux/macOS).
+#   - User home subdirectories (Desktop, Documents...) are writable —
+#     the whole point of a desktop agent is to work with the user's files.
+#   - The sandbox workspace needs no special permission.
+
 policy:
   # Global risk levels: low, medium, high, critical
   max_allowed_risk: high
 
-  # Auto-reject rules
+  # Auto-reject tools (never allowed, not even with approval)
   forbidden_tools:
-    - shell.run
     - desktop.control
     - system.modify
 
-  # Path security
-  workspace_only: true
+  # Path security — only block sensitive system locations.
+  # User directories (Desktop, Documents, Downloads) are writable by default,
+  # matching Hermes/OpenClaw behavior for desktop agents.
+  workspace_only: false
   forbidden_path_prefixes:
+    # Linux system
     - /etc/
     - /root/
+    - /boot/
+    - /sys/
+    - /proc/
+    # Windows system
     - C:\Windows\
     - C:\Program Files\
-    - C:\Users\
+    - C:\Program Files (x86)\
+    - C:\ProgramData\Microsoft\
+    # macOS system
+    - /System/
+    - /private/etc/
+    - /private/var/
+
+  # Dangerous command patterns (regex, checked against shell.execute args).
+  # Modeled after Hermes DANGEROUS_PATTERNS. These trigger approval even
+  # when the tool risk level is low.
+  dangerous_command_patterns:
+    - "\\brm\\s+(-[^\\s]*\\s+)*/"           # rm from root
+    - "\\brm\\s+-[^\\s]*r"                  # recursive rm
+    - "\\brd\\s+/s\\b"                      # Windows recursive rmdir
+    - "\\bdel\\s+/[sq]"                     # Windows quiet/recurse delete
+    - "\\bremove-item\\b.*-recurse"         # PowerShell recursive delete
+    - "\\bformat\\s+[a-z]:"                 # disk format
+    - "\\bshutdown\\b|\\breboot\\b"         # system power control
 
   # URL security
   forbidden_url_patterns:
     - "https?://localhost(:\\d+)?(/.*)?$"
     - "https?://127\\.0\\.0\\.\\d+(:\\d+)?(/.*)?$"
-    - "https?://192\\.168\\.\\d+\\.\\d+(:\\d+)?(/.*)?$"
-    - "https?://10\\.\\d+\\.\\d+\\.\\d+(:\\d+)?(/.*)?$"
 
   # Shell execution safety
   shell:
     max_timeout: 120
-    require_workspace_workdir: true
+    require_workspace_workdir: false  # Desktop agent can work anywhere the user asks
 
-  # Approval rules
+  # Approval rules: only high-risk tools need approval.
+  # file.write / file.read / web.search are low-risk and auto-approved.
   require_approval_risk_levels:
     - high
 

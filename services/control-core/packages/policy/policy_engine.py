@@ -117,6 +117,22 @@ class PolicyEngine:
         # Determine if approval needed
         requires_approval = tool.risk_level in self.require_approval_risk_levels
 
+        # Always-allow rules (Codex approve-and-remember pattern): a tool
+        # the user explicitly marked "always allow" skips the prompt — but
+        # only below high/critical risk; those always need a human.
+        if requires_approval and tool.risk_level not in ("high", "critical"):
+            try:
+                from packages.policy.allow_rules import is_always_allowed
+
+                if is_always_allowed(tool_name):
+                    logger.info(
+                        "Policy: always-allow rule matched for %s — auto-approving",
+                        tool_name,
+                    )
+                    requires_approval = False
+            except Exception:
+                pass
+
         # P0.5 (G-02 fix): do NOT issue a capability token when approval is
         # required. The token must only be issued AFTER the approval is
         # resolved (by ApprovalService / Orchestrator.resume_after_approval).
