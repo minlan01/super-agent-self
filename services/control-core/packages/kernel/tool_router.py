@@ -242,10 +242,16 @@ class ToolRouter:
                 error=err,
             )
 
-        # Policy check (if provided)
-        if policy_check:
-            allowed, reason = await policy_check(step.tool_name, step.args)
-            if not allowed:
+        # Policy check is mandatory: a missing callback must never mean "allowed".
+        if policy_check is None:
+            return ExecutionResult(
+                step_id=step.step_id,
+                tool_name=step.tool_name,
+                success=False,
+                error="Policy check required but not provided",
+            )
+        allowed, reason = await policy_check(step.tool_name, step.args)
+        if not allowed:
                 return ExecutionResult(
                     step_id=step.step_id,
                     tool_name=step.tool_name,
@@ -301,7 +307,10 @@ class ToolRouter:
         parallel: bool = True,
         policy_check: Callable | None = None,
     ) -> list[ExecutionResult]:
-        """Execute multiple tool steps, optionally in parallel."""
+        """Execute multiple tool steps, optionally in parallel.
+
+        policy_check is required; None rejects every step.
+        """
         if not steps:
             return []
 
