@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 
 from packages.llm_gateway.base import BaseLLMProvider, LLMMessage, LLMResponse, LLMStreamChunk
+from packages.llm_gateway.transports.openai_compatible import OpenAICompatibleTransport
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,13 @@ class DeepSeekProvider(BaseLLMProvider):
         self.temperature: float = config.get("temperature", 0.1)
         self.extra_body: dict[str, Any] = config.get("extra_body", {})
         self.name: str = config.get("name", "deepseek")
+        # Wire-format data path lives in the transport (ported from Hermes).
+        self._transport = OpenAICompatibleTransport(
+            model=self.model,
+            max_tokens=self.max_tokens,
+            temperature=self.temperature,
+            extra_body=self.extra_body,
+        )
 
     def _build_headers(self) -> dict[str, str]:
         return {
@@ -42,17 +50,11 @@ class DeepSeekProvider(BaseLLMProvider):
         json_mode: bool = False,
         **kwargs,
     ) -> dict[str, Any]:
-        body: dict[str, Any] = {
-            "model": self.model,
-            "messages": [{"role": m.role, "content": m.content} for m in messages],
-            "max_tokens": kwargs.get("max_tokens", self.max_tokens),
-            "temperature": kwargs.get("temperature", self.temperature),
-        }
-        if json_mode:
-            body["response_format"] = {"type": "json_object"}
-        if self.extra_body:
-            body.update(self.extra_body)
-        return body
+        return self._transport.build_kwargs(
+            self._transport.convert_messages(messages),
+            json_mode=json_mode,
+            **kwargs,
+        )
 
     async def _request(self, body: dict[str, Any]) -> dict[str, Any]:
         url = f"{self.base_url}/chat/completions"
@@ -85,19 +87,10 @@ class DeepSeekProvider(BaseLLMProvider):
                 f"DeepSeek request failed: {exc}"
             ) from exc
 
-    @staticmethod
-    def _parse_usage(raw_usage: Any) -> dict[str, int]:
-        if not raw_usage or not isinstance(raw_usage, dict):
-            return {}
-        return {
-            "prompt_tokens": raw_usage.get("prompt_tokens", 0),
-            "completion_tokens": raw_usage.get("completion_tokens", 0),
-        }
-
     def _parse_response(self, data: dict[str, Any]) -> LLMResponse:
         """Parse a standard chat completion response into LLMResponse."""
         choices = data.get("choices")
-        if not choices or not isinstance(choices, list) or len(choices) == 0:
+        if not self._transport.validate_response(data):
             raise RuntimeError(
                 f"DeepSeek API returned no choices: {json.dumps(data)[:200]}"
             )
@@ -107,19 +100,19 @@ class DeepSeekProvider(BaseLLMProvider):
             raise RuntimeError(
                 f"DeepSeek API returned invalid message in choice: {json.dumps(choice)[:200]}"
             )
-        content = msg.get("content", "")
-        usage = self._parse_usage(data.get("usage"))
+        normalized = self._transport.normalize_response(data)
+        usage = self._transport.extract_usage(data)
 
         logger.debug(
             "%s response: model=%s, tokens=%s",
             self.name, data.get("model", self.model), usage,
         )
         return LLMResponse(
-            content=content,
+            content=normalized.content,
             model=data.get("model", self.model),
             provider=self.name,
             usage=usage,
-            raw=data,
+            raw=normalized.raw,
         )
 
     async def generate(self, messages: list[LLMMessage], **kwargs) -> LLMResponse:

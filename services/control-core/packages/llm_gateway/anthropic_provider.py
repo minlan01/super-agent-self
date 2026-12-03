@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 
 from packages.llm_gateway.base import BaseLLMProvider, LLMMessage, LLMResponse, LLMStreamChunk
+from packages.llm_gateway.transports.anthropic import AnthropicTransport
 
 logger = logging.getLogger(__name__)
 
@@ -43,35 +44,17 @@ class AnthropicProvider(BaseLLMProvider):
         self.max_tokens = config.get("max_tokens", 4096)
         self.temperature = config.get("temperature", 0.1)
         self.thinking_config = config.get("thinking", {})
+        # Wire-format data path lives in the transport (ported from Hermes).
+        self._transport = AnthropicTransport(
+            model=self.model,
+            max_tokens=self.max_tokens,
+            temperature=self.temperature,
+            thinking_config=self.thinking_config,
+        )
 
     def _convert_messages(self, messages: list[LLMMessage]) -> tuple[str, list[dict[str, Any]]]:
-        """Split system messages from conversation messages.
-
-        Anthropic requires system as a separate top-level parameter.
-        Returns (system_text, messages_list).
-        """
-        system_parts: list[str] = []
-        converted: list[dict[str, Any]] = []
-
-        for msg in messages:
-            if msg.role == "system":
-                system_parts.append(msg.content)
-                continue
-
-            content: list[dict[str, Any]] = [{"type": "text", "text": msg.content}]
-
-            # Add cache_control hint if present
-            if msg.cache_control:
-                content[0]["cache_control"] = msg.cache_control
-
-            # Add thinking content if present (for multi-turn with thinking)
-            if msg.thinking:
-                content.insert(0, {"type": "thinking", "thinking": msg.thinking})
-
-            converted.append({"role": msg.role, "content": content})
-
-        system_text = "\n\n".join(system_parts)
-        return system_text, converted
+        """Split system messages from conversation messages (see transport)."""
+        return self._transport.convert_messages(messages)
 
     def _build_headers(self) -> dict[str, str]:
         return {
@@ -87,26 +70,11 @@ class AnthropicProvider(BaseLLMProvider):
         json_mode: bool = False,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        system_text, converted = self._convert_messages(messages)
-
-        body: dict[str, Any] = {
-            "model": self.model,
-            "max_tokens": kwargs.pop("max_tokens", self.max_tokens),
-            "messages": converted,
-        }
-
-        if system_text:
-            body["system"] = system_text
-
-        if self.thinking_config.get("enabled"):
-            body["thinking"] = {
-                "type": "enabled",
-                "budget_tokens": self.thinking_config.get("budget_tokens", 10000),
-            }
-        elif not json_mode:
-            body["temperature"] = kwargs.pop("temperature", self.temperature)
-
-        return body
+        return self._transport.build_kwargs(
+            self._transport.convert_messages(messages),
+            json_mode=json_mode,
+            **kwargs,
+        )
 
     async def _request(self, body: dict[str, Any]) -> dict[str, Any]:
         """Send a request to the Anthropic Messages API."""
@@ -127,42 +95,26 @@ class AnthropicProvider(BaseLLMProvider):
         return resp.json()
 
     def _extract_text(self, data: dict[str, Any]) -> str:
-        """Extract text content from Anthropic response blocks."""
-        content_blocks = data.get("content", [])
-        text_parts: list[str] = []
-        for block in content_blocks:
-            if block.get("type") == "text":
-                text_parts.append(block.get("text", ""))
-        return "\n".join(text_parts)
+        """Extract text content from Anthropic response blocks (see transport)."""
+        return self._transport.extract_text(data)
 
     def _extract_thinking(self, data: dict[str, Any]) -> str | None:
-        """Extract thinking content from response blocks."""
-        content_blocks = data.get("content", [])
-        thinking_parts: list[str] = []
-        for block in content_blocks:
-            if block.get("type") == "thinking":
-                thinking_parts.append(block.get("thinking", ""))
-        return "\n".join(thinking_parts) if thinking_parts else None
+        """Extract thinking content from response blocks (see transport)."""
+        return self._transport.extract_thinking(data)
 
     async def generate(self, messages: list[LLMMessage], **kwargs: Any) -> LLMResponse:
         body = self._build_body(messages, **kwargs)
         data = await self._request(body)
 
-        content = self._extract_text(data)
-        thinking = self._extract_thinking(data)
-        usage = data.get("usage", {})
-        usage_int = {
-            "prompt_tokens": usage.get("input_tokens", 0),
-            "completion_tokens": usage.get("output_tokens", 0),
-        }
+        normalized = self._transport.normalize_response(data)
 
         return LLMResponse(
-            content=content,
+            content=normalized.content,
             model=data.get("model", self.model),
             provider="anthropic",
-            usage=usage_int,
-            raw=data,
-            thinking_content=thinking,
+            usage=self._transport.extract_usage(data),
+            raw=normalized.raw,
+            thinking_content=self._transport.extract_thinking(data),
         )
 
     async def generate_json(self, messages: list[LLMMessage], **kwargs: Any) -> LLMResponse:

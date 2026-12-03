@@ -34,6 +34,9 @@ from packages.llm_gateway.health_tracker import ProviderHealthTracker
 from packages.llm_gateway.mock_provider import MockProvider
 from packages.llm_gateway.ollama_provider import OllamaProvider
 from packages.llm_gateway.smart_router import SmartModelRouter
+from packages.llm_gateway.transports.anthropic import AnthropicTransport
+from packages.llm_gateway.transports.base import ProviderTransport
+from packages.llm_gateway.transports.openai_compatible import OpenAICompatibleTransport
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +47,46 @@ _PROVIDER_TYPES: dict[str, type[BaseLLMProvider]] = {
     "ollama": OllamaProvider,
     "gemini": GeminiProvider,
 }
+
+# api_mode -> transport registry (ported from Hermes-agent).
+_TRANSPORTS: dict[str, type[ProviderTransport]] = {
+    "chat_completions": OpenAICompatibleTransport,
+    "anthropic_messages": AnthropicTransport,
+}
+
+# api_mode resolution, step 2: provider-type detection.
+_PROVIDER_TYPE_API_MODES: dict[str, str] = {
+    "anthropic": "anthropic_messages",
+}
+
+# api_mode resolution, step 3: base URL heuristics.
+_BASE_URL_API_MODE_HINTS: dict[str, str] = {
+    "api.anthropic.com": "anthropic_messages",
+}
+
+
+def resolve_transport(
+    api_mode: str | None = None,
+    provider_type: str | None = None,
+    base_url: str | None = None,
+) -> ProviderTransport:
+    """Resolve the transport for an api_mode.
+
+    Resolution order (ported from Hermes): explicit api_mode >
+    provider-type detection > base URL heuristic > chat_completions default.
+    """
+    if api_mode:
+        cls = _TRANSPORTS.get(api_mode)
+        if cls is None:
+            raise ValueError(f"Unknown api_mode '{api_mode}'. Available: {list(_TRANSPORTS)}")
+        return cls()
+    if provider_type and provider_type in _PROVIDER_TYPE_API_MODES:
+        return _TRANSPORTS[_PROVIDER_TYPE_API_MODES[provider_type]]()
+    if base_url:
+        for host, mode in _BASE_URL_API_MODE_HINTS.items():
+            if host in base_url:
+                return _TRANSPORTS[mode]()
+    return _TRANSPORTS["chat_completions"]()
 
 _module_router: ProviderRouter | None = None
 _module_router_lock = threading.Lock()
@@ -172,15 +215,34 @@ class ProviderRouter:
         messages: list[LLMMessage],
         provider: str | None = None,
         chain: str | None = None,
+        api_mode: str | None = None,
         **kwargs: Any,
     ) -> LLMResponse:
-        """Generate using the specified provider or failover chain."""
+        """Generate using the specified provider or failover chain.
+
+        ``api_mode`` must agree with the transport the provider itself
+        resolves to — it never switches the wire protocol for an
+        incompatible provider. Not supported on the chain path.
+        """
         if chain is not None:
             return await self.generate_with_failover(messages, chain=chain, **kwargs)
         p = self.get_provider(provider)
         provider_name = provider or self.default_provider
         provider_type = type(p).__name__.replace("Provider", "").lower()
-        if provider_type == "anthropic":
+        base_url = getattr(p, "base_url", None)
+        transport = resolve_transport(
+            api_mode=api_mode, provider_type=provider_type, base_url=base_url
+        )
+        if api_mode:
+            provider_transport = resolve_transport(
+                provider_type=provider_type, base_url=base_url
+            )
+            if provider_transport.api_mode != transport.api_mode:
+                raise ValueError(
+                    f"api_mode '{api_mode}' does not match provider "
+                    f"'{provider_name}' (resolves to '{provider_transport.api_mode}')"
+                )
+        if transport.api_mode == "anthropic_messages":
             messages = self._apply_caching_hints(messages)
         t0 = time.perf_counter()
         result = await p.generate(messages, **kwargs)
@@ -193,9 +255,14 @@ class ProviderRouter:
         messages: list[LLMMessage],
         provider: str | None = None,
         chain: str | None = None,
+        api_mode: str | None = None,
         **kwargs: Any,
     ) -> LLMResponse:
-        """Generate JSON using the specified provider or failover chain."""
+        """Generate JSON using the specified provider or failover chain.
+
+        Same ``api_mode`` validation as ``generate``; not supported on
+        the chain path.
+        """
         if chain is not None:
             return await self.generate_with_failover(
                 messages, chain=chain, json_mode=True, **kwargs
@@ -203,7 +270,20 @@ class ProviderRouter:
         p = self.get_provider(provider)
         provider_name = provider or self.default_provider
         provider_type = type(p).__name__.replace("Provider", "").lower()
-        if provider_type == "anthropic":
+        base_url = getattr(p, "base_url", None)
+        transport = resolve_transport(
+            api_mode=api_mode, provider_type=provider_type, base_url=base_url
+        )
+        if api_mode:
+            provider_transport = resolve_transport(
+                provider_type=provider_type, base_url=base_url
+            )
+            if provider_transport.api_mode != transport.api_mode:
+                raise ValueError(
+                    f"api_mode '{api_mode}' does not match provider "
+                    f"'{provider_name}' (resolves to '{provider_transport.api_mode}')"
+                )
+        if transport.api_mode == "anthropic_messages":
             messages = self._apply_caching_hints(messages)
         t0 = time.perf_counter()
         result = await p.generate_json(messages, **kwargs)
