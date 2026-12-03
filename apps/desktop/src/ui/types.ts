@@ -108,3 +108,33 @@ export interface ChatMessage {
   taskDetail?: TaskDetail | null;
   approval?: Approval;
 }
+
+/**
+ * Kernel agent event vocabulary — ported from Pi (MIT).
+ * Portions Copyright (c) 2026 Earendil Inc., MIT License.
+ * Source: pi-main/packages/agent/src/types.ts:521-551
+ */
+export type KernelAgentEvent =
+  // Agent lifecycle
+  | { type: "agent_start" }
+  | { type: "agent_end"; messages: unknown[] }
+  // Turn lifecycle - a turn is one assistant response + any tool calls/results
+  | { type: "turn_start" }
+  | { type: "turn_end"; message: unknown; toolResults: unknown[] }
+  // Message lifecycle - emitted for system, user, assistant, and toolResult messages
+  | { type: "message_start"; message: unknown }
+  // Only emitted for assistant messages during streaming
+  | { type: "message_update"; message: unknown; assistantMessageEvent: unknown }
+  | { type: "message_end"; message: unknown }
+  // Tool execution lifecycle
+  | { type: "tool_execution_start"; toolCallId: string; toolName: string; args: unknown }
+  | { type: "tool_execution_update"; toolCallId: string; toolName: string; args: unknown; partialResult: unknown }
+  | {
+      type: "tool_execution_end";
+      toolCallId: string;
+      toolName: string;
+      result: unknown;
+      isError: boolean;
+      /** Milliseconds `execute()` took, measured with a monotonic clock; absent when the tool did not run. */
+      durationMs?: number;
+    };
