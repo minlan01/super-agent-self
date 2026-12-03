@@ -5,13 +5,21 @@
 Runs inside the heartbeat thread (already pulses every interval). Each
 pass checks for tasks stuck in non-terminal states and applies the
 appropriate escalation level based on elapsed time since last update.
+
+A2: tool-loop trigger (BaiLongma 8-window/2-unique rule). A looping
+task keeps writing steps, so its `elapsed` never reaches STAGE1_RETRY_S
+and elapsed-based staging alone never fires; tasks whose last 8
+finished steps cycle through at most 2 distinct (tool, args) actions
+are flagged (loop=True) in the same stalled list. This step is
+detection + alerting only — wiring a remedy is a later slice.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import time
-from typing import Any
+from typing import Any, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +29,46 @@ STAGE3_CRIT_S = 540
 STAGE4_ROLLBACK_S = 720
 
 NON_TERMINAL = {"pending", "planning", "executing", "awaiting_approval"}
+
+# A2: BaiLongma TOOL_LOOP_LIMITS semantics — a loop is declared only when
+# the sliding window holds loopWindowSize calls AND at most
+# loopUniqueThreshold distinct (tool, canonical_args) fingerprints.
+LOOP_WINDOW = 8
+LOOP_MAX_UNIQUE = 2
+
+
+def canonical_args(args: Any) -> str:
+    """Stable serialization of step args for loop fingerprints.
+
+    sort_keys makes argument key order irrelevant (the same call may be
+    planned with keys in any order); unserializable values fall back to
+    repr so fingerprinting never raises.
+    """
+    try:
+        return json.dumps(args, sort_keys=True, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        return repr(args)
+
+
+def detect_tool_loop(
+    recent_calls: Sequence[tuple[str, str]],
+    window: int = LOOP_WINDOW,
+    max_unique: int = LOOP_MAX_UNIQUE,
+) -> bool:
+    """True if the last `window` calls contain at most `max_unique`
+    distinct (tool_name, canonical_args) fingerprints — the model is
+    cycling between one or two actions instead of making progress
+    (BaiLongma loopWindowSize/loopUniqueThreshold semantics).
+
+    The window must be full: fewer than `window` calls never trigger
+    (8 identical calls → True, 7 identical → False), and only the most
+    recent `window` calls are examined — a loop that scrolled out of
+    the window is not a loop.
+    """
+    calls = list(recent_calls)
+    if window <= 0 or len(calls) < window:
+        return False
+    return len(set(calls[-window:])) <= max_unique
 
 
 def _get_stalled_tasks() -> list[dict[str, Any]]:
@@ -36,7 +84,7 @@ def _get_stalled_tasks() -> list[dict[str, Any]]:
                 select(Task).where(Task.status.in_([
                     TaskStatus.PENDING, TaskStatus.PLANNING,
                     TaskStatus.EXECUTING, TaskStatus.AWAITING_APPROVAL,
-                ])).limit(10)
+                ])).order_by(Task.updated_at.desc()).limit(10)
             ).scalars().all()
             out = []
             for task in tasks:
@@ -56,12 +104,32 @@ def _get_stalled_tasks() -> list[dict[str, Any]]:
                         "elapsed_s": int(elapsed),
                         "stage": _stage_for(elapsed),
                     })
-            return out
+            # A2: merge in tool-loop tasks — active stalls the elapsed
+            # check above can never observe (looping steps keep touching
+            # updated_at, so elapsed stays below STAGE1_RETRY_S forever).
+            # Reuses this session and task list; no second session/query.
+            return _merge_loop_entries(out, _get_looping_tasks(db, tasks))
         finally:
             db.close()
     except Exception:
         logger.debug("stalled task scan failed", exc_info=True)
         return []
+
+
+def _merge_loop_entries(
+    stalled: list[dict[str, Any]],
+    loops: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Merge loop detections into the stalled list: flag existing entries, append new ones."""
+    by_id = {t["task_id"]: t for t in stalled}
+    for lt in loops:
+        existing = by_id.get(lt["task_id"])
+        if existing is not None:
+            existing["loop"] = True
+            existing["unique_actions"] = lt["unique_actions"]
+        else:
+            stalled.append(lt)
+    return stalled
 
 
 def _stage_for(elapsed: float) -> int:
@@ -74,6 +142,66 @@ def _stage_for(elapsed: float) -> int:
     if elapsed >= STAGE2_WARN_S:
         return 2
     return 1
+
+
+def _get_looping_tasks(db: Any, tasks: Sequence[Any]) -> list[dict[str, Any]]:
+    """A2: tasks whose recent finished steps cycle through too few
+    distinct actions.
+
+    `db` and `tasks` come from the caller's session (single-session
+    rule — this never opens or closes its own). Only EXECUTING tasks are
+    scanned, and only COMPLETED/FAILED steps are fingerprinted: plan
+    skeletons (PENDING), replan SKIPPED rows and bookkeeping steps must
+    not masquerade as repeated tool calls. The newest LOOP_WINDOW
+    finished steps (created_at desc, step_order as tiebreak) are
+    replayed oldest-first as (tool_name, canonical_args) fingerprints
+    through detect_tool_loop. Loop tasks enter the stalled list at
+    stage 1 with loop=True — detection + alerting only; recovery wiring
+    is a later slice.
+    """
+    try:
+        from sqlalchemy import select
+
+        from packages.db.models import StepStatus, TaskStatus, TaskStep
+    except Exception:
+        logger.debug("tool loop scan unavailable", exc_info=True)
+        return []
+
+    out = []
+    for task in tasks:
+        try:
+            if task.status != TaskStatus.EXECUTING:
+                continue
+            rows = db.execute(
+                select(TaskStep.tool_name, TaskStep.args)
+                .where(
+                    TaskStep.task_id == task.id,
+                    TaskStep.status.in_([StepStatus.COMPLETED, StepStatus.FAILED]),
+                )
+                .order_by(TaskStep.created_at.desc(), TaskStep.step_order.desc())
+                .limit(LOOP_WINDOW)
+            ).all()
+            calls = [(name, canonical_args(args)) for name, args in reversed(rows)]
+            if not detect_tool_loop(calls):
+                continue
+            # recency sits on the already-loaded task row — no second
+            # max(updated_at) query here (the merge discards this elapsed
+            # for tasks that already appear in the stalled list anyway)
+            ref_time = task.updated_at or task.created_at
+            elapsed = (time.time() - ref_time.timestamp()) if hasattr(ref_time, "timestamp") else 0
+            out.append({
+                "task_id": task.id,
+                "status": task.status.value if hasattr(task.status, "value") else str(task.status),
+                "goal": (task.goal or "")[:60],
+                "elapsed_s": int(elapsed),
+                "stage": 1,
+                "loop": True,
+                "unique_actions": len(set(calls[-LOOP_WINDOW:])),
+            })
+        except Exception:
+            logger.debug("tool loop scan failed for task %s", task.id[:8], exc_info=True)
+            continue
+    return out
 
 
 async def recover_stalled(task_info: dict[str, Any]) -> str:

@@ -259,14 +259,36 @@ class HeartbeatService:
             pass
         # N1: stalled task detection (agent_tianshu 4-stage pattern)
         try:
-            from packages.kernel.stalled_recovery import _get_stalled_tasks
+            from packages.kernel.stalled_recovery import LOOP_WINDOW, _get_stalled_tasks
 
-            for st in _get_stalled_tasks()[:3]:
-                stage_labels = {1: "即将重试", 2: "停滞告警", 3: "即将回滚", 4: "自动回滚"}
-                out.append(
-                    f"任务 {st['task_id'][:8]}… {stage_labels.get(st['stage'], '?')}"
-                    f"（{st['elapsed_s']}s 无进展，阶段 {st['stage']}/4）"
-                )
+            stalled = _get_stalled_tasks()
+            loops = [st for st in stalled if st.get("loop")]
+            regular = [st for st in stalled if not st.get("loop")]
+            # loop items speak their own text — the "{elapsed}s 无进展 /
+            # 即将重试" copy is false for them (their steps keep moving) —
+            # and get one reserved slot so the 3-line cut cannot starve
+            # them behind elapsed-only entries.
+            picked = loops[:1]
+            for st in regular:
+                if len(picked) >= 3:
+                    break
+                picked.append(st)
+            for st in loops[1:]:
+                if len(picked) >= 3:
+                    break
+                picked.append(st)
+            for st in picked:
+                if st.get("loop"):
+                    out.append(
+                        f"任务 {st['task_id'][:8]}… 疑似陷入循环"
+                        f"（最近 {LOOP_WINDOW} 步仅 {st['unique_actions']} 种动作）"
+                    )
+                else:
+                    stage_labels = {1: "即将重试", 2: "停滞告警", 3: "即将回滚", 4: "自动回滚"}
+                    out.append(
+                        f"任务 {st['task_id'][:8]}… {stage_labels.get(st['stage'], '?')}"
+                        f"（{st['elapsed_s']}s 无进展，阶段 {st['stage']}/4）"
+                    )
         except Exception:
             pass
         return out
