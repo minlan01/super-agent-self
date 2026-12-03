@@ -74,12 +74,16 @@ def detect_tool_loop(
 
 def _elapsed_s(ref_time: object) -> float:
     """Seconds since ref_time. SQLite returns naive datetimes for aware-UTC
-    columns, so a naive value is interpreted as UTC, never as local time."""
+    columns, so a naive value is interpreted as UTC, never as local time.
+
+    Clamped at 0: ``time.time()`` and ``datetime.now()`` sample the clock
+    through different OS paths and can differ by a few microseconds, so a
+    just-created timestamp may otherwise read as a tiny negative elapsed."""
     if not isinstance(ref_time, datetime):
         return 0
     if ref_time.tzinfo is None:
         ref_time = ref_time.replace(tzinfo=UTC)
-    return time.time() - ref_time.timestamp()
+    return max(0.0, time.time() - ref_time.timestamp())
 
 
 def _get_stalled_tasks() -> list[dict[str, Any]]:
