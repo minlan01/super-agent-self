@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from datetime import UTC, datetime
 from typing import Any, Sequence
 
 logger = logging.getLogger(__name__)
@@ -71,6 +72,16 @@ def detect_tool_loop(
     return len(set(calls[-window:])) <= max_unique
 
 
+def _elapsed_s(ref_time: object) -> float:
+    """Seconds since ref_time. SQLite returns naive datetimes for aware-UTC
+    columns, so a naive value is interpreted as UTC, never as local time."""
+    if not isinstance(ref_time, datetime):
+        return 0
+    if ref_time.tzinfo is None:
+        ref_time = ref_time.replace(tzinfo=UTC)
+    return time.time() - ref_time.timestamp()
+
+
 def _get_stalled_tasks() -> list[dict[str, Any]]:
     """Query non-terminal tasks with elapsed time since last step update."""
     try:
@@ -95,7 +106,7 @@ def _get_stalled_tasks() -> list[dict[str, Any]]:
                 ref_time = latest or task.created_at
                 if ref_time is None:
                     continue
-                elapsed = (time.time() - ref_time.timestamp()) if hasattr(ref_time, "timestamp") else 0
+                elapsed = _elapsed_s(ref_time)
                 if elapsed >= STAGE1_RETRY_S:
                     out.append({
                         "task_id": task.id,
@@ -188,7 +199,7 @@ def _get_looping_tasks(db: Any, tasks: Sequence[Any]) -> list[dict[str, Any]]:
             # max(updated_at) query here (the merge discards this elapsed
             # for tasks that already appear in the stalled list anyway)
             ref_time = task.updated_at or task.created_at
-            elapsed = (time.time() - ref_time.timestamp()) if hasattr(ref_time, "timestamp") else 0
+            elapsed = _elapsed_s(ref_time)
             out.append({
                 "task_id": task.id,
                 "status": task.status.value if hasattr(task.status, "value") else str(task.status),
