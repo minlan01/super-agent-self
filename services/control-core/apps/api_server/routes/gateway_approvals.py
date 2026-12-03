@@ -65,28 +65,23 @@ def _allow_self_approval(req, db: Session) -> bool:
 
     Edition is taken from the request's step -> task: ``Task.edition`` is the
     runtime-authoritative value (same source routes/tasks.py hands to the
-    orchestrator).  Requests whose step has no TaskStep/Task row (legacy/API
-    fixtures) fall back to the app-level ``config`` edition.  Anything that
-    cannot be resolved to ``personal`` fails closed.  ApprovalService still
-    requires ``required_quorum == 1`` on top of this.
+    orchestrator).  Requests whose step cannot be resolved to a TaskStep/Task
+    row fail closed — there is no app-level config fallback, because the
+    deployment's default edition must never widen an approval decision.
+    ApprovalService still requires ``required_quorum == 1`` on top of this.
     """
-    from packages.config import get_settings
     from packages.db.models import Edition, TaskStep
 
-    edition = None
+    if not req.step_run_id:
+        # Fail closed before any DB access: a null step id can never resolve
+        # to a Task, and Session.get(None) would emit a SAWarning.
+        return False
+
     step = db.get(TaskStep, req.step_run_id)
-    if step is not None and step.task is not None:
-        edition = step.task.edition
+    if step is None or step.task is None:
+        return False
 
-    if edition is None:
-        # App-level fallback.  Settings.edition is a free-form str: coerce
-        # defensively and treat unknown values as enterprise (strict).
-        try:
-            edition = Edition(str(getattr(get_settings(), "edition", "")).lower())
-        except ValueError:
-            edition = Edition.ENTERPRISE
-
-    return edition == Edition.PERSONAL
+    return step.task.edition == Edition.PERSONAL
 
 
 # ── Request/Response schemas ──────────────────────────────────────────────
@@ -299,7 +294,22 @@ async def resolve_approval(
 
             tool_name = getattr(req, "tool_name", None)
             if tool_name:
-                add_rule(tool_name, reason=f"always-allow via gateway approval {request_id}")
+                saved = add_rule(
+                    tool_name,
+                    reason=f"always-allow via gateway approval {request_id}",
+                    tenant_id=req.tenant_id,
+                    args_hash=req.normalized_args_hash,
+                )
+                if saved is None:
+                    # NIT2: add_rule declines silently on duplicate/rule-cap —
+                    # leave a trace instead of dropping the result unseen.
+                    import logging as _logging
+
+                    _logging.getLogger(__name__).info(
+                        "always-allow rule not saved: %s",
+                        f"tool={tool_name} request={request_id} "
+                        "(rejected, duplicate, or rule limit reached)",
+                    )
         except Exception:
             pass
 

@@ -311,8 +311,10 @@ class ToolGateway:
     @staticmethod
     def _args_hash(args: dict[str, Any]) -> str:
         """SHA-256 of canonical args JSON (truncated for DB)."""
-        raw = json.dumps(args, sort_keys=True, default=str).encode("utf-8")
-        return hashlib.sha256(raw).hexdigest()
+        # Single source of truth: allow_rules.compute_args_hash.
+        from packages.policy.allow_rules import compute_args_hash
+
+        return compute_args_hash(args)
 
     @staticmethod
     def _compute_content_hash(args: dict[str, Any]) -> str:

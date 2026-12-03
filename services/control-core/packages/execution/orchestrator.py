@@ -162,7 +162,7 @@ class ExecutionOrchestrator:
         # ── 1. Policy check ──
         policy_result = self.policy_engine.check(
             task_id=task_id, step_id=step_id,
-            tool_name=tool_name, args=args, edition=edition,
+            tool_name=tool_name, args=args, edition=edition, tenant_id=tenant_id,
         )
 
         # ── 2a. DENY or WAIT_APPROVAL ──
@@ -288,7 +288,7 @@ class ExecutionOrchestrator:
             # old approval instead of silently granting the changed request.
             policy_result = self.policy_engine.check(
                 task_id=task_id, step_id=step_id,
-                tool_name=tool_name, args=args, edition=edition,
+                tool_name=tool_name, args=args, edition=edition, tenant_id=tenant_id,
             )
             if not policy_result.allowed and not policy_result.requires_approval:
                 return StepExecutionResult(
@@ -375,7 +375,7 @@ class ExecutionOrchestrator:
         # ── 1. Policy check (sync DB ops are safe in async) ──
         policy_result = self.policy_engine.check(
             task_id=task_id, step_id=step_id,
-            tool_name=tool_name, args=args, edition=edition,
+            tool_name=tool_name, args=args, edition=edition, tenant_id=tenant_id,
         )
 
         # ── 2a. DENY or WAIT_APPROVAL ──
@@ -630,11 +630,23 @@ class ExecutionOrchestrator:
                     step_id=step_id, tool_name=tool_name,
                     status="rejected", error="approval request not found",
                 )
-            if req.status != ApprovalRequestStatus.APPROVED:
+            if req.tenant_id != tenant_id or req.step_run_id != step_id:
+                return StepExecutionResult(
+                    step_id=step_id, tool_name=tool_name,
+                    status="rejected", error="approval request binding mismatch",
+                )
+            if req.tool_name != tool_name or req.status != ApprovalRequestStatus.APPROVED:
                 return StepExecutionResult(
                     step_id=step_id, tool_name=tool_name,
                     status="rejected",
-                    error=f"approval status is {req.status.value}, not APPROVED",
+                    error=f"approval status is {req.status.value}, or tool binding changed",
+                )
+
+            args_hash = self._compute_args_hash(args)
+            if req.normalized_args_hash != args_hash:
+                return StepExecutionResult(
+                    step_id=step_id, tool_name=tool_name,
+                    status="rejected", error="approval arguments no longer match",
                 )
 
             # Re-check policy (content may have changed).
@@ -643,7 +655,7 @@ class ExecutionOrchestrator:
             # still requires approval (it was just approved by a human).
             recheck = self.policy_engine.check(
                 task_id=task_id, step_id=step_id,
-                tool_name=tool_name, args=args, edition=edition,
+                tool_name=tool_name, args=args, edition=edition, tenant_id=tenant_id,
             )
             if (
                 recheck is not None
@@ -724,8 +736,11 @@ class ExecutionOrchestrator:
 
     @staticmethod
     def _compute_args_hash(args: dict[str, Any]) -> str:
-        raw = json.dumps(args, sort_keys=True, default=str).encode("utf-8")
-        return hashlib.sha256(raw).hexdigest()
+        # Single source of truth: the same digest allow_rules stores, so
+        # approval requests and always-allow rules can never drift apart.
+        from packages.policy.allow_rules import compute_args_hash
+
+        return compute_args_hash(args)
 
     @staticmethod
     def _compute_security_digest(args: dict[str, Any], salt: str) -> str:

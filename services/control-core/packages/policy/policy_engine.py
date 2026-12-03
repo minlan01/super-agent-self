@@ -64,9 +64,24 @@ class PolicyEngine:
         self.workspace_only = policy.get("workspace_only", True)
         self.forbidden_path_prefixes = policy.get("forbidden_path_prefixes", [])
         self.forbidden_url_patterns = policy.get("forbidden_url_patterns", [])
-        self.require_approval_risk_levels = policy.get("require_approval_risk_levels", ["high"])
+        levels = policy.get("require_approval_risk_levels", ["high"])
+        _valid_levels = {"low", "medium", "high", "critical"}
+        if not isinstance(levels, list) or not levels or not all(
+            isinstance(lv, str) and lv in _valid_levels for lv in levels
+        ):
+            # Fail closed: an empty list (or one with bad entries such as
+            # [null] / ["High"] / [["high"]]) would exempt every tool from
+            # approval.  Fall back as a whole — keeping only the valid
+            # elements would make the configurator believe their list is in
+            # effect.  Case is NOT auto-corrected: "High" is invalid too.
+            logger.warning(
+                "require_approval_risk_levels empty/invalid in %s; falling back to ['high']",
+                config_path,
+            )
+            levels = ["high"]
+        self.require_approval_risk_levels = levels
 
-    def check(self, task_id: str, step_id: str, tool_name: str, args: dict[str, Any], edition: str = "enterprise") -> PolicyResult:
+    def check(self, task_id: str, step_id: str, tool_name: str, args: dict[str, Any], edition: str = "enterprise", tenant_id: str = "default") -> PolicyResult:
         """Run all policy checks for a tool execution step.
 
         Checks:
@@ -122,9 +137,11 @@ class PolicyEngine:
         # only below high/critical risk; those always need a human.
         if requires_approval and tool.risk_level not in ("high", "critical"):
             try:
-                from packages.policy.allow_rules import is_always_allowed
+                from packages.policy.allow_rules import compute_args_hash, is_always_allowed
 
-                if is_always_allowed(tool_name):
+                if is_always_allowed(
+                    tool_name, tenant_id=tenant_id, args_hash=compute_args_hash(args),
+                ):
                     logger.info(
                         "Policy: always-allow rule matched for %s — auto-approving",
                         tool_name,

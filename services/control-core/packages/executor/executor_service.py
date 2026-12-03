@@ -622,6 +622,7 @@ class ExecutorService:
             tool_name=plan_step.tool_name,
             args=plan_step.args,
             edition=context.edition,
+            tenant_id=getattr(context, "tenant_id", "default") or "default",
         )
 
         if not policy_result.allowed:
@@ -1213,6 +1214,7 @@ class ExecutorService:
                 tool_name=tool_name,
                 args=args,
                 edition=context.edition,
+                tenant_id=getattr(context, "tenant_id", "default") or "default",
             )
             retry_token = retry_policy.token if retry_policy.allowed else capability_token
 
@@ -1587,6 +1589,7 @@ class ExecutorService:
                 tool_name=plan_step.tool_name,
                 args=plan_step.args,
                 edition=context.edition,
+                tenant_id=getattr(context, "tenant_id", "default") or "default",
             )
 
             if not policy_result.allowed:
