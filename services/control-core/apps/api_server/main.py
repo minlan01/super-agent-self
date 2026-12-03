@@ -123,10 +123,28 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.info("Redis shared stores not configured (using in-memory): %s", e)
 
+    # C1: heartbeat thread — runs for the app's lifetime unless disabled
+    # in heartbeat.json (same gate as the /system/heartbeat GET endpoint).
+    try:
+        from packages.kernel.heartbeat import get_heartbeat_service
+
+        heartbeat = get_heartbeat_service()
+        if heartbeat.status()["enabled"]:
+            heartbeat.start()
+    except Exception as e:
+        logger.warning("Heartbeat start on startup failed: %s", e)
+
     yield
 
     # ── Graceful shutdown ─────────────────────────────────────────────────
     logger.info("Shutting down gracefully...")
+
+    try:
+        from packages.kernel.heartbeat import get_heartbeat_service
+        get_heartbeat_service().stop()
+        logger.info("Heartbeat stopped")
+    except Exception as e:
+        logger.warning("Heartbeat stop on shutdown failed: %s", e)
 
     try:
         from packages.llm_gateway.provider_router import get_module_router

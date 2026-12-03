@@ -26,7 +26,7 @@ def _find_free_port() -> int:
 
 
 @pytest.fixture(scope="session")
-def e2e_server() -> Generator[str, None, None]:
+def e2e_server(tmp_path_factory) -> Generator[str, None, None]:
     """Start the FastAPI app with uvicorn in a background thread.
 
     Uses an in-memory SQLite database so tests are fully isolated.
@@ -38,12 +38,17 @@ def e2e_server() -> Generator[str, None, None]:
         "REQUIRE_AUTH": os.environ.get("REQUIRE_AUTH"),
         "DATABASE_URL": os.environ.get("DATABASE_URL"),
         "SECRET_KEY": os.environ.get("SECRET_KEY"),
+        "ZCODE_DATA_DIR": os.environ.get("ZCODE_DATA_DIR"),
     }
 
     # Set E2E-specific env vars only within this fixture scope.
     os.environ["REQUIRE_AUTH"] = "1"
     os.environ["DATABASE_URL"] = "sqlite://"
     os.environ["SECRET_KEY"] = "test-secret-key-for-e2e"
+    # The heartbeat may really beat during a long e2e session — point its
+    # state file at a throwaway dir so the developer's real heartbeat.json
+    # is never touched (restored in teardown with the other env vars).
+    os.environ["ZCODE_DATA_DIR"] = str(tmp_path_factory.mktemp("e2e-data"))
 
     # Import here so env vars are already set
     from packages.db.session import Base

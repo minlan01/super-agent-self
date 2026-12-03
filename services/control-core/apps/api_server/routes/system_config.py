@@ -196,8 +196,6 @@ async def heartbeat_status():
     from packages.kernel.heartbeat import get_heartbeat_service
 
     svc = get_heartbeat_service()
-    if svc.status()["enabled"]:
-        svc.start()
     return {"success": True, "data": svc.status()}
 
 

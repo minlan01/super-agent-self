@@ -53,17 +53,27 @@ class HeartbeatService:
     def _load(self) -> dict[str, Any]:
         try:
             data = json.loads(_state_path().read_text(encoding="utf-8"))
+            return {
+                "enabled": bool(data.get("enabled", True)),
+                "interval_min": int(data.get("interval_min", DEFAULT_INTERVAL_MIN)),
+                "last_notify_ts": float(data.get("last_notify_ts", 0)),
+                # F1-5 LLM self-directed heartbeat (default off — costs tokens)
+                "llm_mode": bool(data.get("llm_mode", False)),
+                "tick_ttl": int(data.get("tick_ttl", 0)),  # self-adjusted interval, decrements each beat
+                "base_interval_min": int(data.get("base_interval_min", DEFAULT_INTERVAL_MIN)),
+            }
         except Exception:
-            data = {}
-        return {
-            "enabled": bool(data.get("enabled", True)),
-            "interval_min": int(data.get("interval_min", DEFAULT_INTERVAL_MIN)),
-            "last_notify_ts": float(data.get("last_notify_ts", 0)),
-            # F1-5 LLM self-directed heartbeat (default off — costs tokens)
-            "llm_mode": bool(data.get("llm_mode", False)),
-            "tick_ttl": int(data.get("tick_ttl", 0)),  # self-adjusted interval, decrements each beat
-            "base_interval_min": int(data.get("base_interval_min", DEFAULT_INTERVAL_MIN)),
-        }
+            # A corrupt state file (bad JSON *or* wrong value types) must
+            # never keep the app from starting — fall back to defaults.
+            logger.warning("heartbeat state file corrupt, using defaults", exc_info=True)
+            return {
+                "enabled": True,
+                "interval_min": DEFAULT_INTERVAL_MIN,
+                "last_notify_ts": 0,
+                "llm_mode": False,
+                "tick_ttl": 0,
+                "base_interval_min": DEFAULT_INTERVAL_MIN,
+            }
 
     def _save(self) -> None:
         try:
@@ -99,6 +109,8 @@ class HeartbeatService:
             st = dict(self._state)
         if st["enabled"]:
             self.start()
+        else:
+            self.stop()  # disabling must also stop the thread
         return self.status()
 
     def set_tick_interval(self, seconds: int, ttl: int = 5) -> bool:
@@ -202,15 +214,38 @@ class HeartbeatService:
     # ── lifecycle ───────────────────────────────────────────────────
 
     def start(self) -> None:
-        if self._thread is not None and self._thread.is_alive():
-            return
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._run, daemon=True, name="agent-heartbeat")
-        self._thread.start()
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            # Fresh Event per start: an in-flight stop() can only signal the
+            # thread it captured, never resurrect a later-started one.
+            self._stop = threading.Event()
+            self._thread = threading.Thread(
+                target=self._run, args=(self._stop,), daemon=True, name="agent-heartbeat"
+            )
+            self._thread.start()
         logger.info("Heartbeat started (interval=%dmin)", self._state["interval_min"])
 
-    def _run(self) -> None:
-        while not self._stop.wait(self._wait_seconds()):
+    def stop(self) -> None:
+        """Stop the heartbeat thread (idempotent; used at app shutdown).
+
+        The daemon thread wakes from its interval wait as soon as its stop
+        event is set; join briefly and give up on timeout — a daemon thread
+        dies with the process anyway.  ``self._thread`` is only cleared when
+        it is still the thread we stopped, so a concurrent ``start()`` is
+        never clobbered."""
+        with self._lock:
+            thread = self._thread
+            stop_event = self._stop
+        if thread is not None and thread.is_alive():
+            stop_event.set()
+            thread.join(timeout=5)
+        with self._lock:
+            if self._thread is thread:
+                self._thread = None
+
+    def _run(self, stop_event: threading.Event) -> None:
+        while not stop_event.wait(self._wait_seconds()):
             try:
                 if self._state.get("enabled"):
                     self.beat()
