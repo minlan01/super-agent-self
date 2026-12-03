@@ -81,6 +81,15 @@ if (-not (Test-Path -LiteralPath $bootstrapDatabase -PathType Leaf)) { throw 'mi
 if (-not (Test-Path -LiteralPath $bootstrapManifest -PathType Leaf)) { throw 'missing generated bootstrap manifest' }
 New-Item -ItemType Directory -Path $reportDirectory -Force | Out-Null
 
+# Routes are imported by string name in apps/api_server/main.py (_ROUTE_REGISTRY),
+# which Nuitka cannot see — force-include every top-level route module
+# (routes/*.py). The routes/ws/ subpackage is imported only by the non-desktop
+# (full) API profile; the sidecar forces the desktop profile, so it is
+# intentionally not included here.
+$routeIncludes = Get-ChildItem -Path (Join-Path $controlCore 'apps\api_server\routes') -Filter '*.py' |
+  Where-Object { $_.BaseName -ne '__init__' } |
+  ForEach-Object { "--include-module=apps.api_server.routes.$($_.BaseName)" }
+
 $env:NUITKA_CACHE_DIR = [IO.Path]::GetFullPath($CacheDir)
 Push-Location $controlCore
 try {
@@ -93,21 +102,11 @@ try {
     --output-dir=$output `
     --output-filename=sidecar.exe `
     --include-module=apps.api_server.main `
-    --include-module=apps.api_server.routes.auth `
-    --include-module=apps.api_server.routes.chat `
-    --include-module=apps.api_server.routes.tasks `
-    --include-module=apps.api_server.routes.approvals `
-    --include-module=apps.api_server.routes.gateway_approvals `
-    --include-module=apps.api_server.routes.effects `
-    --include-module=apps.api_server.routes.memory_layers `
-    --include-module=apps.api_server.routes.system_config `
     --include-module=packages.skills.skill_loader `
     --include-module=packages.memory.context_compressor `
     --include-module=packages.security.sandbox_whitelist `
     --include-module=packages.security.path_validator `
     --include-module=packages.cron.jobs `
-    --include-module=apps.api_server.routes.search_route `
-    --include-module=apps.api_server.routes.kernel_events `
     --include-module=packages.kernel.platform `
     --include-module=packages.kernel.turn `
     --include-module=packages.kernel.event_bus `
@@ -144,6 +143,7 @@ try {
     "--include-data-file=$controlCore\alembic.ini=alembic.ini" `
     "--include-data-file=$bootstrapDatabase=bootstrap\agent_platform.db" `
     "--include-data-file=$bootstrapManifest=bootstrap\manifest.json" `
+    $routeIncludes `
     --include-module=win32api `
     --include-module=win32con `
     --include-module=win32file `
