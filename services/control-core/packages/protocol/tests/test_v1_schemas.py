@@ -4,7 +4,7 @@ Per spec P0.1 acceptance: each schema has valid / invalid / boundary tests,
 covering the core invariants:
 - ActorScope mandatory on commands
 - PolicyDecision three-state invariant (approval_spec iff WAIT_APPROVAL)
-- CapabilityGrant digest-only + break_glass rule
+- CapabilityGrant digest-only + mandatory approval_resolution_id
 - EffectRecord UNKNOWN_OUTCOME first-class
 - hash/digest format validation (64-char hex)
 - optimistic concurrency (expected_revision)
@@ -350,7 +350,7 @@ class TestPolicyDecision:
 
 
 # ---------------------------------------------------------------------------
-# CapabilityGrant (digest-only + break_glass rule)
+# CapabilityGrant (digest-only + mandatory approval_resolution_id)
 # ---------------------------------------------------------------------------
 
 class TestCapabilityGrant:
@@ -374,9 +374,11 @@ class TestCapabilityGrant:
         assert g.status == GrantStatus.ISSUED
         assert g.max_uses == 1
 
-    def test_break_glass_allows_no_approval(self) -> None:
-        g = self._make(key_id="break_glass", approval_resolution_id=None)
-        assert g.key_id == "break_glass"
+    def test_break_glass_does_not_bypass_approval(self) -> None:
+        # break_glass key_id is no longer an exemption: the invariant is
+        # unconditional, so this construction must fail validation.
+        with pytest.raises(ValueError, match="approval_resolution_id"):
+            self._make(key_id="break_glass", approval_resolution_id=None)
 
     def test_non_break_glass_requires_approval(self) -> None:
         with pytest.raises(ValueError, match="approval_resolution_id"):

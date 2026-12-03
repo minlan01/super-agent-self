@@ -65,7 +65,6 @@ class GrantIssuer:
       - Bind: tenant/workspace/step_run/tool/args_hash/resource_scope/
         security_context_digest/approval_resolution_id/audience/nonce/
         expires_at/max_uses=1.
-      - break_glass key_id exempts approval_resolution_id but must log.
       - Atomic consume: exactly one concurrent caller wins.
     """
 
@@ -95,20 +94,14 @@ class GrantIssuer:
         """Mint a new opaque grant handle and persist its digest.
 
         Raises ValueError if a high-risk grant lacks approval_resolution_id
-        and key_id is not "break_glass" (mirrors protocol v1 invariant).
+        (mirrors protocol v1 invariant).
         """
-        # Invariant: high-risk requires approval resolution (break_glass exempt).
+        # Invariant: high-risk grants always require approval_resolution_id.
         if risk_level in ("high", "critical"):
-            if approval_resolution_id is None and key_id != "break_glass":
+            if approval_resolution_id is None:
                 raise ValueError(
                     f"high-risk grant for '{tool_name}' requires "
-                    f"approval_resolution_id (break_glass key_id is the only exemption)"
-                )
-            if key_id == "break_glass":
-                logger.warning(
-                    "break_glass grant issued for step %s tool %s — "
-                    "requires post-hoc review",
-                    step_run_id, tool_name,
+                    f"approval_resolution_id"
                 )
 
         # Generate 256-bit opaque handle.

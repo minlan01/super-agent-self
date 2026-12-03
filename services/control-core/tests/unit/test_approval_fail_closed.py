@@ -537,3 +537,24 @@ class TestExecutorPassesTenantId:
         )
         assert results[0]["status"] == "rejected"
         self._assert_tenant(eng)
+
+
+# ── 7. break_glass key_id no longer bypasses the approval gate ────────────
+
+
+class TestBreakGlassRemoved:
+    """The break_glass key_id exemption is deleted: a high-risk grant with
+    key_id="break_glass" and no approval_resolution_id fails closed with
+    ValueError, same as any other key_id."""
+
+    def test_break_glass_key_id_does_not_bypass(self, db_session):
+        from packages.policy.grant_issuer import GrantIssuer
+
+        gi = GrantIssuer(db_session)
+        with pytest.raises(ValueError, match="approval_resolution_id"):
+            gi.issue(
+                tenant_id="t1", step_run_id="s1", tool_name="file.delete",
+                bound_args_hash="a" * 64, risk_level="high",
+                resource_scope={}, security_context_digest="b" * 64,
+                key_id="break_glass", approval_resolution_id=None,
+            )

@@ -123,15 +123,17 @@ class TestGrantIssuer:
         )
         assert result.grant_id is not None
 
-    def test_break_glass_exempt_from_approval(self, db_session):
+    def test_break_glass_no_longer_exempt_from_approval(self, db_session):
+        """break_glass key_id exemption is removed: high/critical without
+        approval_resolution_id raises ValueError like any other key_id."""
         gi = self._issuer(db_session)
-        result = gi.issue(
-            tenant_id="t1", step_run_id="s1", tool_name="file.delete",
-            bound_args_hash="a" * 64, risk_level="critical",
-            resource_scope={}, security_context_digest="b" * 64,
-            key_id="break_glass",
-        )
-        assert result.grant_id is not None
+        with pytest.raises(ValueError, match="approval_resolution_id"):
+            gi.issue(
+                tenant_id="t1", step_run_id="s1", tool_name="file.delete",
+                bound_args_hash="a" * 64, risk_level="critical",
+                resource_scope={}, security_context_digest="b" * 64,
+                key_id="break_glass",
+            )
 
     def test_handle_digest_is_sha256_not_plaintext(self, db_session):
         """DB must never store the plaintext handle."""

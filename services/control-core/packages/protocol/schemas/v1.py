@@ -357,11 +357,8 @@ class CapabilityGrant(_V1Base):
     def model_post_init(self, __context: Any) -> None:
         if self.expires_at <= self.issued_at:
             raise ValueError("expires_at must be after issued_at")
-        if self.approval_resolution_id is None and self.key_id != "break_glass":
-            raise ValueError(
-                "high-risk Grant requires approval_resolution_id "
-                "(break_glass key_id is the only exemption)"
-            )
+        if self.approval_resolution_id is None:
+            raise ValueError("high-risk Grant requires approval_resolution_id")
 
 
 # ---------------------------------------------------------------------------
