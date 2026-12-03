@@ -56,7 +56,7 @@ def test_create_task(client: TestClient):
     assert data["status"] == "pending"
     assert data["goal"] == "Run integration tests"
     assert "id" in data
-    assert data["edition"] == "enterprise"
+    assert data["edition"] == "personal"  # D1: TaskCreate 默认 edition 为 personal
 
 
 @pytest.mark.integration

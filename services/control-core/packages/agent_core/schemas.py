@@ -58,7 +58,7 @@ class PaginatedResponse(BaseModel):
 
 class TaskCreate(BaseModel):
     goal: str = Field(..., min_length=1, max_length=5000, description="Task goal description")
-    edition: Edition = Edition.ENTERPRISE
+    edition: Edition = Edition.PERSONAL  # 桌面链路默认 personal；enterprise 由调用方显式传入
     # P1.3 (G E-04): user_id is DEPRECATED for client input.
     # It's accepted for backward compat but MUST be overwritten by the route
     # from ActorScope (get_current_actor_scope). Clients that still send it

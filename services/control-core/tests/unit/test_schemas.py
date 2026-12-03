@@ -32,7 +32,7 @@ class TestTaskCreate:
     def test_valid_task_create(self):
         schema = TaskCreate(goal="Deploy the application")
         assert schema.goal == "Deploy the application"
-        assert schema.edition == Edition.ENTERPRISE
+        assert schema.edition == Edition.PERSONAL  # D1: 桌面默认 edition 改为 personal
         assert schema.user_id is None  # P1.3: overwritten by ActorScope, never trusted from body
 
     def test_goal_required(self):

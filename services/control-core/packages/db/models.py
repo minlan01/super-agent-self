@@ -184,6 +184,7 @@ class Task(_TimestampMixin, Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, default="default", index=True)
     user_id: Mapped[str] = mapped_column(String(100), default="default", index=True)
+    # 列默认保持 ENTERPRISE（DB 直插场景兜底）；桌面链路由 TaskCreate 显式传 personal
     edition: Mapped[Edition] = mapped_column(Enum(Edition), default=Edition.ENTERPRISE)
     goal: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[TaskStatus] = mapped_column(Enum(TaskStatus), default=TaskStatus.PENDING, index=True)

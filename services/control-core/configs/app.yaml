@@ -1,7 +1,7 @@
 app:
   name: Controlled Agent Platform
   version: "3.11.0"
-  edition: enterprise  # enterprise | personal
+  edition: personal  # enterprise | personal
   debug: false
   log_level: INFO
 
