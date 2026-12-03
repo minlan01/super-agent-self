@@ -77,5 +77,7 @@ docs/agent-reports/
 
 # Local web-test harness (scripts, built frontend, server logs, local API key) — never commit
 web-test/
+# Rescued web-test scripts live in tests/web/; keep the live API key out of the repo
+tests/web/apikey.txt
 # Nuitka build attempt logs (12MB+ of diagnostics, kept locally for troubleshooting)
 services/control-core/artifacts/nuitka-*.txt
