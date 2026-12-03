@@ -67,6 +67,10 @@ impl Drop for JobHandle {
 struct SidecarController {
     child: Mutex<Option<Child>>,
     session: Mutex<Option<SidecarSession>>,
+    // Serializes (re)connection attempts. Deliberately separate from the
+    // `session` mutex: `establish_session` locks `session` at the end, so
+    // holding `session` across it would self-deadlock.
+    connect_lock: Mutex<()>,
     stopping: AtomicBool,
     restart_count: AtomicU32,
     restart_limit_reached: AtomicBool,
@@ -88,6 +92,7 @@ impl SidecarController {
         Ok(Self {
             child: Mutex::new(None),
             session: Mutex::new(None),
+            connect_lock: Mutex::new(()),
             stopping: AtomicBool::new(false),
             restart_count: AtomicU32::new(0),
             restart_limit_reached: AtomicBool::new(false),
@@ -243,7 +248,63 @@ impl SidecarController {
         Ok(())
     }
 
+    /// Ensures an IPC session exists, serializing concurrent (re)connects.
+    ///
+    /// The pipe server is single-instance and synchronous: while one client
+    /// connection is open, no new server instance is created, so two threads
+    /// racing `establish_session` leave the loser failing after the full 10s
+    /// pipe-open timeout — and if that loser is `monitor`, it kills a freshly
+    /// restarted, healthy sidecar and burns one of the 3 restarts. Fast path
+    /// checks `session` without locking `connect_lock`; the double-check below
+    /// covers a session rebuilt by a concurrent caller while we waited.
+    fn ensure_session(&self) -> Result<(), String> {
+        let needs_connect = {
+            let guard = self
+                .session
+                .lock()
+                .map_err(|_| "sidecar session lock poisoned".to_string())?;
+            guard.is_none()
+        };
+        if !needs_connect {
+            return Ok(());
+        }
+        let _connect_guard = self
+            .connect_lock
+            .lock()
+            .map_err(|_| "sidecar connect lock poisoned".to_string())?;
+        let still_none = {
+            let guard = self
+                .session
+                .lock()
+                .map_err(|_| "sidecar session lock poisoned".to_string())?;
+            guard.is_none()
+        };
+        if still_none {
+            return self.establish_session(Duration::from_secs(10));
+        }
+        Ok(())
+    }
+
     fn ipc_request(&self, method: &str, params: Value) -> Result<Value, String> {
+        // Lazy reconnect: any IPC error may be a dead stream (crashed sidecar,
+        // torn pipe), so the session is dropped below and conservatively
+        // rebuilt here — a wasted rebuild only costs one handshake, while
+        // skipping it fails every later request with "sidecar IPC session is
+        // unavailable". Not while shutting down: stop() must not sit in the
+        // 10s pipe-open retry loop when the sidecar is already gone.
+        let needs_reconnect = {
+            let guard = self
+                .session
+                .lock()
+                .map_err(|_| "sidecar session lock poisoned".to_string())?;
+            guard.is_none()
+        };
+        if needs_reconnect && !self.stopping.load(Ordering::SeqCst) {
+            if let Err(error) = self.ensure_session() {
+                eprintln!("sidecar IPC reconnect failed: {error}");
+                return Err(format!("sidecar IPC session is unavailable: {error}"));
+            }
+        }
         let mut guard = self
             .session
             .lock()
@@ -325,7 +386,11 @@ impl SidecarController {
             match self.spawn_child() {
                 Ok(child) => {
                     self.child.lock().unwrap().replace(child);
-                    if self.establish_session(Duration::from_secs(10)).is_err() {
+                    // ensure_session, not establish_session: if the UI already
+                    // reconnected while we restarted, the double-check sees the
+                    // live session and we keep the healthy child instead of
+                    // killing it over a spurious connect race.
+                    if self.ensure_session().is_err() {
                         self.kill_current_child();
                     }
                 }

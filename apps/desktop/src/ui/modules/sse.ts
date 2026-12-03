@@ -16,9 +16,9 @@ export function initSSE(sessionId: string = "default") {
     state.sseConnection = null;
   }
 
-  // G2: kernel SSE via fetch POST-style streaming (works in browser AND
-  // Tauri webview where localhost:8765 may not be the sidecar port).
-  // Same three-tier fallback as chat streaming: direct → Tauri pipe → none.
+  // G2: kernel SSE via fetch POST-style streaming.
+  // Transport: direct HTTP only — under Tauri the CSP blocks localhost:8765
+  // and kernel events stay off (see streamKernelEvents below).
   startKernelSSEStream(sessionId);
 }
 
@@ -46,38 +46,22 @@ async function streamKernelEvents(sessionId: string, token: string | null, signa
       signal,
     });
   } catch {
-    // Tauri pipe: subscribe via invoke (kernel SSE gets proxied the same way)
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      const { listen } = await import("@tauri-apps/api/event");
-      await invoke("http_via_sidecar", {
-        method: "GET",
-        path: `/api/v1/kernel/events/${sessionId}`,
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
-      // Note: this returns one frame; for continuous events we listen to
-      // the kernel event Tauri channel. For now, poll via GET every 2s.
-      const poll = setInterval(async () => {
-        try {
-          const r = await invoke<{ body: string }>("http_via_sidecar", {
-            method: "GET",
-            path: `/api/v1/kernel/events/${sessionId}`,
-            headers: token ? { Authorization: `Bearer ${token}` } : {},
-          });
-          // SSE frames parse
-          for (const line of r.body.split("\n")) {
-            if (line.startsWith("data: ")) {
-              try { handleKernelEvent(JSON.parse(line.slice(6))); } catch { /* skip */ }
-            }
-          }
-        } catch { /* poll error */ }
-      }, 2000);
-      signal.addEventListener("abort", () => clearInterval(poll));
-      return;
-    } catch {
-      console.warn("[SSE] kernel events unavailable in both modes");
-      return;
-    }
+    // No Tauri pipe fallback here: kernel events is a long-lived SSE stream,
+    // and GETting it over the plain http_via_sidecar channel just blocks
+    // until the sidecar's 15s HTTP timeout — every such failure then tears
+    // down the shared IPC session, so chat itself fails with "sidecar IPC
+    // session is unavailable".
+    // Known gap in the packaged build: no live kernel events — cards
+    // (ui.card), approval prompts (approval.needed), failure toasts
+    // (turn.failed) and voice.wake all stay hidden. Chat streaming is
+    // unaffected (it uses http_stream_via_sidecar). Proper fix: route
+    // kernel events through http_stream_via_sidecar too.
+    console.warn(
+      "[SSE] no live kernel events in the packaged build: ui.card / " +
+        "approval.needed / turn.failed / voice.wake all stay hidden. " +
+        "Proper fix: route kernel events through http_stream_via_sidecar",
+    );
+    return;
   }
   if (!resp.ok || !resp.body) return;
   const reader = resp.body.getReader();
