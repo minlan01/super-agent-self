@@ -153,7 +153,7 @@ class WatchService:
 
             zh = {"changed": "发生了变化", "created": "已创建", "deleted": "已删除"}
             notification_service.create(
-                user_id="default", ntype="info",
+                user_id="default", type="info",
                 title="文件监视",
                 message=f"{path} {zh.get(event, event)}",
             )

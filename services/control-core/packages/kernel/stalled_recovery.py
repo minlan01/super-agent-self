@@ -324,7 +324,7 @@ def _notify(message: str) -> None:
         from packages.notification.notification_service import notification_service
 
         notification_service.create(
-            user_id="default", ntype="warning", title="停滞自愈", message=message,
+            user_id="default", type="warning", title="停滞自愈", message=message,
         )
     except Exception:
         pass

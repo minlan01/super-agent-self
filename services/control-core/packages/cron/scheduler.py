@@ -342,7 +342,7 @@ class CronScheduler:
 
             notification = notification_service.create(
                 user_id="default",
-                ntype="info" if success else "warning",
+                type="info" if success else "warning",
                 title="SuperSelf 定时任务",
                 message=message,
             )

@@ -44,7 +44,7 @@ async def _ws_broadcast(task_id: str, event: str, data: dict[str, Any]) -> None:
 
 async def _notify(
     user_id: str,
-    ntype: str,
+    type: str,
     title: str,
     message: str,
     data: dict | None = None,
@@ -59,7 +59,7 @@ async def _notify(
 
         notification = notification_service.create(
             user_id=user_id,
-            type=ntype,
+            type=type,
             title=title,
             message=message,
             data=data,
@@ -933,7 +933,7 @@ class ExecutorService:
             )
             await _notify(
                 user_id=notify_user,
-                ntype="task_cancelled",
+                type="task_cancelled",
                 title="Task Cancelled",
                 message=f"Task {task_id} has been cancelled.",
                 data={"task_id": task_id},
@@ -954,7 +954,7 @@ class ExecutorService:
             )
             await _notify(
                 user_id=notify_user,
-                ntype="task_failed",
+                type="task_failed",
                 title="Task Failed",
                 message=f"Task {task_id} has failed.",
                 data={"task_id": task_id},
@@ -974,7 +974,7 @@ class ExecutorService:
             )
             await _notify(
                 user_id=notify_user,
-                ntype="task_completed",
+                type="task_completed",
                 title="Task Completed",
                 message=f"Task {task_id} completed successfully.",
                 data={"task_id": task_id},

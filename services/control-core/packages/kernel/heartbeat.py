@@ -370,7 +370,7 @@ class HeartbeatService:
             from packages.notification.notification_service import notification_service
 
             notification_service.create(
-                user_id="default", ntype="info",
+                user_id="default", type="info",
                 title="助手心跳巡检", message=message,
             )
         except Exception:
