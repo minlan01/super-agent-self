@@ -10,6 +10,7 @@ from packages.db.models import (
     ApprovalRequestStatus,
     ApprovalVoteModel,
     VoteDecision,
+    _now,
 )
 
 
@@ -61,6 +62,28 @@ class ApprovalRequestRepository:
         )
         db.flush()
         return ApprovalRequestRepository.get_by_id(db, request_id)
+
+    @staticmethod
+    def consume_approved(db: Session, request_id: str) -> bool:
+        """Atomically move an APPROVED request to CONSUMED; True if this call won.
+
+        Uses a conditional UPDATE (WHERE status='approved') so concurrent
+        resumes cannot both succeed - exactly one will affect 0 rows
+        (CAS, mirrors GrantRepository.consume).
+        """
+        result = db.execute(
+            update(ApprovalRequestModel)
+            .where(
+                ApprovalRequestModel.id == request_id,
+                ApprovalRequestModel.status == ApprovalRequestStatus.APPROVED,
+            )
+            .values(
+                status=ApprovalRequestStatus.CONSUMED,
+                updated_at=_now(),
+            )
+        )
+        db.flush()
+        return result.rowcount > 0  # type: ignore[union-attr]
 
     @staticmethod
     def count_votes(

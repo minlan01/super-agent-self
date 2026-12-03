@@ -37,6 +37,9 @@ from packages.db.models import (
     ApprovalRequestStatus,
     EffectClassDB,
 )
+from packages.db.repositories.approval_request_repo import (
+    ApprovalRequestRepository,
+)
 from packages.db.session import SessionLocal
 from packages.execution.effect_journal import EffectJournal
 from packages.execution.lease_manager import LeaseManager
@@ -252,6 +255,8 @@ class ExecutionOrchestrator:
         The synchronous ``resume_after_approval`` remains for CLI/tests.  This
         method deliberately performs the same binding checks without calling
         ``asyncio.run`` from an active event loop.
+
+        Commits the passed-in session after the grant is issued.
         """
         owns_session = db is None
         if owns_session:
@@ -296,6 +301,16 @@ class ExecutionOrchestrator:
                     status="rejected", error=policy_result.reason,
                 )
 
+            # One-shot approval (A′6): CAS the request out of APPROVED
+            # before minting anything, so two concurrent resumes cannot
+            # both win - exactly one row moves, the loser fails closed.
+            if not ApprovalRequestRepository.consume_approved(db, approval_request_id):
+                return StepExecutionResult(
+                    step_id=step_id, tool_name=tool_name,
+                    status="rejected",
+                    error="approval request already consumed or no longer approved",
+                )
+
             gi = self._grant_factory(db)
             lm = self._lease_factory(db)
             gw = self._gw_factory(db)
@@ -310,6 +325,10 @@ class ExecutionOrchestrator:
                 security_context_digest=security_digest,
                 approval_resolution_id=req.resolution_id,
             )
+            # grant now exists; the consumed mark must persist even if the
+            # tool execution fails afterwards, otherwise the approval can
+            # be replayed
+            db.commit()
             lease = lm.acquire(
                 tenant_id=tenant_id,
                 worker_id=f"executor-{task_id}",
@@ -358,14 +377,13 @@ class ExecutionOrchestrator:
                 receipt_status=result.receipt_status,
                 effect_class=effect_class,
             )
+        except BaseException:
+            if owns_session and db is not None:
+                db.rollback()
+            raise
         finally:
             if owns_session and db is not None:
-                try:
-                    db.commit()
-                except Exception:
-                    db.rollback()
-                finally:
-                    db.close()
+                db.close()
 
     async def _execute_step_inner_async(
         self, db: Session, *, task_id, step_id, tool_name, args,
@@ -616,6 +634,8 @@ class ExecutionOrchestrator:
 
         This is NOT a generic resume — it's bound to a specific approval
         request and verifies the resolution before proceeding.
+
+        Commits the passed-in session after the grant is issued.
         """
         owns_session = db is None
         if owns_session:
@@ -676,6 +696,16 @@ class ExecutionOrchestrator:
             args_hash = self._compute_args_hash(args)
             security_digest = self._compute_security_digest(args, req.resolution_id or "")
 
+            # One-shot approval (A′6): CAS the request out of APPROVED
+            # before minting anything, so two concurrent resumes cannot
+            # both win - exactly one row moves, the loser fails closed.
+            if not ApprovalRequestRepository.consume_approved(db, approval_request_id):
+                return StepExecutionResult(
+                    step_id=step_id, tool_name=tool_name,
+                    status="rejected",
+                    error="approval request already consumed or no longer approved",
+                )
+
             issued = gi.issue(
                 tenant_id=tenant_id, step_run_id=step_id,
                 tool_name=tool_name, bound_args_hash=args_hash,
@@ -684,6 +714,10 @@ class ExecutionOrchestrator:
                 security_context_digest=security_digest,
                 approval_resolution_id=req.resolution_id,
             )
+            # grant now exists; the consumed mark must persist even if the
+            # tool execution fails afterwards, otherwise the approval can
+            # be replayed
+            db.commit()
 
             lease = lm.acquire(
                 tenant_id=tenant_id,
@@ -721,14 +755,13 @@ class ExecutionOrchestrator:
                 status="failed", effect_id=result.effect_id,
                 error=result.error,
             )
+        except BaseException:
+            if owns_session and db is not None:
+                db.rollback()
+            raise
         finally:
             if owns_session and db is not None:
-                try:
-                    db.commit()
-                except Exception:
-                    db.rollback()
-                finally:
-                    db.close()
+                db.close()
 
     # ------------------------------------------------------------------
     # Helpers

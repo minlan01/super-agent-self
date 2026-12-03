@@ -956,6 +956,7 @@ class ApprovalRequestStatus(str, enum.Enum):
     REJECTED = "rejected"
     EXPIRED = "expired"
     INVALIDATED = "invalidated"   # key content changed after request
+    CONSUMED = "consumed"         # approved request was used to issue a grant; cannot be replayed
 
 
 class VoteDecision(str, enum.Enum):
