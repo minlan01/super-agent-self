@@ -40,6 +40,8 @@ class GeminiProvider(BaseLLMProvider):
             self.api_key = os.environ.get(config.get("env_key", "GEMINI_API_KEY"), "")
         self.max_tokens = config.get("max_tokens", 4096)
         self.temperature = config.get("temperature", 0.1)
+        # generate() passes timeout= per request; base only sets _timeout.
+        self.timeout = config.get("timeout", 120)
 
     def _convert_messages(
         self, messages: list[LLMMessage]
