@@ -28,6 +28,8 @@ sys.path.insert(0, str(ROOT))
 PROTOCOL_VERSION = "2024-11-05"
 
 # Safe-for-external exposure: read-only / low-risk categories only.
+# Enforced for both listing and calling (tools/call must not reach tools
+# that tools/list hides).
 _ALLOWED_PREFIXES = (
     "file.read", "file.search", "file.locate", "file.list", "file.summarize",
     "file.diff", "web.search", "web.extract", "session_search", "doc.search",
@@ -56,6 +58,9 @@ async def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     import packages.executor.tools._auto_import  # noqa: F401
     from packages.executor.tools.base import ExecutionContext
     from packages.policy.unified_registry import tool_registry
+
+    if not name.startswith(_ALLOWED_PREFIXES):
+        return {"content": [{"type": "text", "text": f"tool not exposed over MCP: {name}"}], "isError": True}
 
     tool = tool_registry.get_tool_instance(name)
     if tool is None:
