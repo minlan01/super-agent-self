@@ -54,9 +54,18 @@ _TRANSPORTS: dict[str, type[ProviderTransport]] = {
     "anthropic_messages": AnthropicTransport,
 }
 
-# api_mode resolution, step 2: provider-type detection.
+# api_mode resolution, step 2: provider-type detection. Every known provider
+# type maps explicitly (B2-W3): known-but-unmapped types used to fall through
+# to the base URL heuristic and pick a wrong transport (e.g. config type
+# "deepseek" + an api.anthropic.com base URL). "deepseek" comes from the
+# class-name derivation in _resolve_api_mode (DeepSeekProvider -> "deepseek").
 _PROVIDER_TYPE_API_MODES: dict[str, str] = {
     "anthropic": "anthropic_messages",
+    "mock": "chat_completions",
+    "openai_compatible": "chat_completions",
+    "deepseek": "chat_completions",
+    "ollama": "chat_completions",
+    "gemini": "chat_completions",
 }
 
 # api_mode resolution, step 3: base URL heuristics.
@@ -74,14 +83,23 @@ def resolve_transport(
 
     Resolution order (ported from Hermes): explicit api_mode >
     provider-type detection > base URL heuristic > chat_completions default.
+    Any provider_type without an api_mode mapping raises ValueError (B3-W1),
+    so the base URL heuristic only applies when no provider_type is given.
+
+    Raises:
+        ValueError: If api_mode is unknown or provider_type has no
+            api_mode mapping.
     """
     if api_mode:
         cls = _TRANSPORTS.get(api_mode)
         if cls is None:
             raise ValueError(f"Unknown api_mode '{api_mode}'. Available: {list(_TRANSPORTS)}")
         return cls()
-    if provider_type and provider_type in _PROVIDER_TYPE_API_MODES:
-        return _TRANSPORTS[_PROVIDER_TYPE_API_MODES[provider_type]]()
+    if provider_type:
+        mode = _PROVIDER_TYPE_API_MODES.get(provider_type)
+        if mode is None:
+            raise ValueError(f"provider_type '{provider_type}' has no api_mode mapping")
+        return _TRANSPORTS[mode]()
     if base_url:
         for host, mode in _BASE_URL_API_MODE_HINTS.items():
             if host in base_url:

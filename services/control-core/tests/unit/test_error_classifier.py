@@ -24,8 +24,10 @@ class TestRateLimitedErrors:
         assert result.category == ErrorCategory.RATE_LIMITED
 
     def test_quota_exceeded(self):
+        # Pi's non-retryable list wins over the local 429 rule: a billing-period
+        # quota exhaustion is permanent — retrying the same provider is pointless.
         result = classify_error("Quota exceeded for this billing period")
-        assert result.category == ErrorCategory.RATE_LIMITED
+        assert result.category == ErrorCategory.PERMANENT
 
     def test_explicit_retry_after(self):
         result = classify_error("some error", retry_after=30.0)

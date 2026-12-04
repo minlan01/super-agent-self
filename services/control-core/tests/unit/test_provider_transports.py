@@ -48,9 +48,8 @@ class TestResolveTransportOrder:
         assert isinstance(transport, AnthropicTransport)
 
     def test_base_url_heuristic_applies_when_type_unknown(self):
-        transport = resolve_transport(
-            provider_type="deepseek", base_url="https://api.anthropic.com/v1"
-        )
+        # No provider_type at all — the URL heuristic decides.
+        transport = resolve_transport(base_url="https://api.anthropic.com/v1")
         assert isinstance(transport, AnthropicTransport)
 
     def test_falls_back_to_chat_completions(self):
@@ -58,6 +57,33 @@ class TestResolveTransportOrder:
             provider_type="deepseek", base_url="https://api.deepseek.com/v1"
         )
         assert isinstance(transport, OpenAICompatibleTransport)
+
+    def test_known_type_without_mapping_raises(self, monkeypatch):
+        # B3-W1: any provider_type without an api_mode mapping raises, even a
+        # "known" one. No real known-but-unmapped type exists today, so a
+        # ghost registration is patched in; the anthropic base_url proves the
+        # URL heuristic no longer rescues mapping-less types.
+        monkeypatch.setattr(
+            "packages.llm_gateway.provider_router._PROVIDER_TYPES",
+            {"legacy_gateway": object},
+        )
+        with pytest.raises(ValueError, match="has no api_mode mapping"):
+            resolve_transport(
+                provider_type="legacy_gateway", base_url="https://api.anthropic.com/v1"
+            )
+
+    def test_other_known_types_bypass_base_url_heuristic(self):
+        for provider_type in ("mock", "openai_compatible", "ollama", "gemini"):
+            transport = resolve_transport(
+                provider_type=provider_type, base_url="https://api.anthropic.com/v1"
+            )
+            assert isinstance(transport, OpenAICompatibleTransport)
+
+    def test_unknown_provider_type_raises(self):
+        # B3-W1: unknown and known-but-unmapped types share one verdict:
+        # ValueError("... has no api_mode mapping").
+        with pytest.raises(ValueError, match="has no api_mode mapping"):
+            resolve_transport(provider_type="no_such_provider")
 
     def test_unknown_explicit_api_mode_raises(self):
         with pytest.raises(ValueError, match="Unknown api_mode"):
