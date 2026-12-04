@@ -558,3 +558,109 @@ class TestBreakGlassRemoved:
                 resource_scope={}, security_context_digest="b" * 64,
                 key_id="break_glass", approval_resolution_id=None,
             )
+
+
+# ── 8. an always-allow rule never clears a high/critical checkpoint ──────
+
+
+class _RecordingIssuer:
+    """Token-issuer stand-in that records every issue() call."""
+
+    def __init__(self):
+        self.issued: list[str] = []
+
+    def issue(self, task_id, step_id, tool_name, args):
+        self.issued.append(tool_name)
+        return "token"
+
+
+class TestAlwaysAllowNeverCoversHighRisk:
+    """A stored "always allow" rule clears the prompt below high risk only.
+    high/critical stay a human checkpoint: the cache cannot satisfy it."""
+
+    ARGS = {"cmd": "deploy"}
+
+    def _engine(self, tmp_path, monkeypatch, risk_level: str):
+        # Rules store isolated like TestAllowRulesScoping._setup — nothing is
+        # read from or written to the real data directory.
+        monkeypatch.setenv("ZCODE_DATA_DIR", str(tmp_path))
+        from packages.policy.allow_rules import add_rule, compute_args_hash
+        from packages.policy.policy_engine import PolicyEngine
+
+        tool_name = f"sys.{risk_level}_probe"
+        meta = SimpleNamespace(
+            name=tool_name, enabled=True, risk_level=risk_level,
+            category="system", check_fn=None,
+        )
+
+        class _Reg:
+            def get_tool(self, name):
+                return meta if name == tool_name else None
+
+            def is_available_for_edition(self, name, edition):
+                return True
+
+        cfg = tmp_path / f"p_{risk_level}.yaml"
+        cfg.write_text(
+            yaml.safe_dump({"policy": {
+                # critical must pass the risk ceiling to reach the approval decision
+                "max_allowed_risk": "critical",
+                "require_approval_risk_levels": ["medium", "high", "critical"],
+            }}),
+            encoding="utf-8",
+        )
+        assert add_rule(
+            tool_name, reason="always", tenant_id="default",
+            args_hash=compute_args_hash(self.ARGS),
+        )
+        issuer = _RecordingIssuer()
+        engine = PolicyEngine(_Reg(), issuer, config_path=str(cfg))
+        return engine, issuer, tool_name
+
+    def _check(self, engine, tool_name):
+        return engine.check(
+            task_id="t", step_id="s", tool_name=tool_name,
+            args=self.ARGS, edition="enterprise", tenant_id="default",
+        )
+
+    @pytest.mark.parametrize("risk_level", ["high", "critical"])
+    def test_matching_rule_still_requires_approval(self, tmp_path, monkeypatch, risk_level):
+        from packages.policy.allow_rules import compute_args_hash, is_always_allowed
+
+        engine, issuer, tool_name = self._engine(tmp_path, monkeypatch, risk_level)
+        # The rule is stored and matches this exact call.
+        assert is_always_allowed(
+            tool_name, tenant_id="default", args_hash=compute_args_hash(self.ARGS),
+        ) is True
+
+        result = self._check(engine, tool_name)
+
+        assert result.allowed is False
+        assert result.requires_approval is True
+        assert result.risk_level == risk_level
+        assert issuer.issued == []
+
+    def test_matching_rule_clears_the_prompt_below_high(self, tmp_path, monkeypatch):
+        engine, issuer, tool_name = self._engine(tmp_path, monkeypatch, "medium")
+
+        result = self._check(engine, tool_name)
+
+        assert result.allowed is True
+        assert result.requires_approval is False
+        assert issuer.issued == [tool_name]
+
+    @pytest.mark.parametrize("broken", ["compute_args_hash", "is_always_allowed"])
+    def test_failing_rule_lookup_fails_closed(self, tmp_path, monkeypatch, broken):
+        import packages.policy.allow_rules as allow_rules
+
+        engine, issuer, tool_name = self._engine(tmp_path, monkeypatch, "medium")
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("rules store unreadable")
+
+        monkeypatch.setattr(allow_rules, broken, _boom)
+        result = self._check(engine, tool_name)
+
+        assert result.allowed is False
+        assert result.requires_approval is True
+        assert issuer.issued == []
