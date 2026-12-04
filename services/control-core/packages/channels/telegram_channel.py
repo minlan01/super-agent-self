@@ -126,6 +126,21 @@ def handle_update(
     if cq:
         data = str(cq.get("data") or "")
         if data.startswith("apr:") and resolve_approval_fn is not None:
+            # A′9-fix2: the resolve itself sits behind the pairing gate —
+            # an unpaired chat pressing the button must not be able to
+            # approve or deny a high-risk action.
+            cq_chat = str((cq.get("message") or {}).get("chat", {}).get("id", ""))
+            if not is_allowed(cq_chat):
+                send_fn(cq_chat, "⛔ 未授权。仅配对聊天可以处理审批按钮。")
+                return "denied"
+            # NIT (A′9-fix): button presses count as user activity too —
+            # paired chats only (same gate as text messages).
+            try:
+                from packages.kernel.heartbeat import get_heartbeat_service
+
+                get_heartbeat_service().note_user_activity()
+            except Exception:
+                logger.debug("heartbeat activity hook failed", exc_info=True)
             _, req_id, decision = data.split(":", 2)
             try:
                 resolve_approval_fn(req_id, decision == "approve")
@@ -166,6 +181,20 @@ def handle_update(
         send_fn(chat_id, "❌ 配对码无效或已过期。请在应用里生成新配对码。")
         return "pair_failed"
 
+    # A′9-fix: everything below only for the paired chat — a stranger's
+    # message must not reset the unanswered-LLM-outbound streak nor touch
+    # the local clipboard.
+    if not is_allowed(chat_id):
+        send_fn(chat_id, "⛔ 未配对。请先在应用里生成配对码并发送 /start <配对码>。")
+        return "denied"
+
+    try:
+        from packages.kernel.heartbeat import get_heartbeat_service
+
+        get_heartbeat_service().note_user_activity()
+    except Exception:
+        logger.debug("heartbeat activity hook failed", exc_info=True)
+
     # F3-5: cross-device clipboard
     if text == "/clip":
         clip = _read_local_clipboard()
@@ -176,10 +205,6 @@ def handle_update(
         _write_local_clipboard(content)
         send_fn(chat_id, f"📋 已写入电脑剪贴板（{len(content)} 字符）。")
         return "clip_write"
-
-    if not is_allowed(chat_id):
-        send_fn(chat_id, "⛔ 未配对。请先在应用里生成配对码并发送 /start <配对码>。")
-        return "denied"
 
     # F1-4: draft streaming lite — placeholder edited to the final result
     draft_id = send_fn(chat_id, "⏳ 收到，正在处理…")
