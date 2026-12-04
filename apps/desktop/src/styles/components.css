@@ -109,6 +109,14 @@ body {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  transition: width 0.2s ease;
+}
+
+/* C4: Ctrl+B collapse — width to zero, border hidden so no stray line remains
+   (base rule already has overflow: hidden) */
+body.sidebar-collapsed .sidebar {
+  width: 0;
+  border-right: none;
 }
 
 .sidebar-nav {
@@ -1228,4 +1236,16 @@ body {
   background-clip: text;
   color: transparent;
   animation: text-shimmer 2s linear infinite;
+}
+
+/* shimmer 降级：必须放在 .text-shimmer 之后——theme.css 先加载、同优先级下会被
+   上面的 color: transparent 覆盖。动画静止 + 文字恢复实色。 */
+@media (prefers-reduced-motion: reduce) {
+  .shimmer::after,
+  .text-shimmer { animation: none; }
+  .text-shimmer {
+    color: var(--text-primary);
+    -webkit-background-clip: unset;
+    background-clip: unset;
+  }
 }

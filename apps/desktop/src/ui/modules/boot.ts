@@ -23,6 +23,7 @@ import { initSearch } from "./search";
 import { initSettings } from "./settings";
 import { initComposer } from "./composer";
 import { initSSE } from "./sse";
+import { initSidebarCollapse } from "./sidebar-collapse";
 
 window.addEventListener("DOMContentLoaded", () => {
   initTheme();
@@ -126,6 +127,9 @@ window.addEventListener("DOMContentLoaded", () => {
   setInterval(() => {
     if (state.currentUser) void refreshBadges();
   }, 8000);
+
+  // C4: Ctrl+B toggles sidebar collapse (state persisted in localStorage)
+  initSidebarCollapse();
 
   // Keyboard shortcuts
   document.addEventListener("keydown", (e) => {
