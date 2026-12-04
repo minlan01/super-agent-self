@@ -95,7 +95,7 @@ def get_orchestrator():
     )
     _orchestrator_instance = Orchestrator(planner, executor)
 
-    sub_agent_runner = SubAgentRunner(planner, executor)
+    sub_agent_runner = SubAgentRunner(planner, executor, policy_engine=policy_engine)
     set_sub_agent_runner(sub_agent_runner)
 
     return _orchestrator_instance

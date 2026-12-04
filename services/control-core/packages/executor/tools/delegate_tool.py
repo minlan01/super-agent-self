@@ -37,11 +37,13 @@ class SubAgentRunner:
         executor: Any,
         max_depth: int = MAX_DEPTH,
         max_concurrent: int = MAX_CONCURRENT,
+        policy_engine: Any = None,
     ):
         self.planner = planner
         self.executor = executor
         self.max_depth = max_depth
         self.max_concurrent = max_concurrent
+        self.policy_engine = policy_engine
         self._active_count = 0
         self._count_lock = asyncio.Lock()
 
@@ -88,6 +90,12 @@ class SubAgentRunner:
                 workspace_root=parent_context.workspace_root,
                 screenshots_dir=parent_context.screenshots_dir,
                 outputs_dir=parent_context.outputs_dir,
+                # Inherit the parent's tenant identity so policy checks and
+                # tools see the same principal/workspace (getattr: some
+                # callers build parent contexts without these fields).
+                tenant_id=getattr(parent_context, "tenant_id", "default"),
+                principal_id=getattr(parent_context, "principal_id", None),
+                workspace_id=getattr(parent_context, "workspace_id", None),
             )
 
             # Execute plan steps through the tool registry
@@ -101,6 +109,53 @@ class SubAgentRunner:
                         "tool": plan_step.tool_name,
                         "status": "blocked",
                         "reason": "Tool not allowed in sub-agent",
+                    })
+                    continue
+
+                # Policy gate: sub-agent steps must pass the PolicyEngine.
+                # Fail closed — a missing engine, denial, approval
+                # requirement, or check error all block the step here
+                # (never raise into the generic except below, which would
+                # mask the reason as a bare error).
+                if self.policy_engine is None:
+                    results.append({
+                        "step": plan_step.step_id,
+                        "tool": plan_step.tool_name,
+                        "status": "blocked",
+                        "reason": "policy engine not configured",
+                    })
+                    continue
+                try:
+                    policy_result = self.policy_engine.check(
+                        task_id=sub_context.task_id,
+                        step_id=plan_step.step_id,
+                        tool_name=plan_step.tool_name,
+                        args=plan_step.args,
+                        edition=sub_context.edition,
+                        tenant_id=sub_context.tenant_id,
+                    )
+                except Exception as e:
+                    results.append({
+                        "step": plan_step.step_id,
+                        "tool": plan_step.tool_name,
+                        "status": "blocked",
+                        "reason": f"policy check error: {e}",
+                    })
+                    continue
+                if not policy_result.allowed:
+                    results.append({
+                        "step": plan_step.step_id,
+                        "tool": plan_step.tool_name,
+                        "status": "blocked",
+                        "reason": policy_result.reason or "denied by policy",
+                    })
+                    continue
+                if policy_result.requires_approval:
+                    results.append({
+                        "step": plan_step.step_id,
+                        "tool": plan_step.tool_name,
+                        "status": "blocked",
+                        "reason": "requires approval; not available inside a sub-agent",
                     })
                     continue
 

@@ -65,6 +65,14 @@ def _make_mock_executor():
     return executor
 
 
+class _AllowAllPolicy:
+    """Fake policy engine: allow every step (bypasses the fail-closed gate)."""
+
+    def check(self, **kwargs):
+        from types import SimpleNamespace
+        return SimpleNamespace(allowed=True, reason="", requires_approval=False, risk_level="low", token=None)
+
+
 # ── SubAgentRunner ──────────────────────────────────────────────────────────
 
 
@@ -73,7 +81,7 @@ class TestSubAgentRunner:
     async def test_run_simple(self, context):
         planner = _make_mock_planner()
         executor = _make_mock_executor()
-        runner = SubAgentRunner(planner, executor)
+        runner = SubAgentRunner(planner, executor, policy_engine=_AllowAllPolicy())
 
         mock_tool_instance = _make_mock_tool_cls()
         with patch("packages.policy.unified_registry.tool_registry") as mock_registry:
@@ -118,7 +126,7 @@ class TestSubAgentRunner:
     async def test_run_parallel(self, context):
         planner = _make_mock_planner()
         executor = _make_mock_executor()
-        runner = SubAgentRunner(planner, executor, max_concurrent=3)
+        runner = SubAgentRunner(planner, executor, max_concurrent=3, policy_engine=_AllowAllPolicy())
 
         mock_tool_instance = _make_mock_tool_cls()
         with patch("packages.policy.unified_registry.tool_registry") as mock_registry:
