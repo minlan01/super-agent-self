@@ -45,6 +45,17 @@ browser:
   headless: true
   timeout: 30000
   screenshot_on_step: true
+  # Browser egress guard blocks loopback / private / link-local / metadata
+  # targets for every request the built-in browser makes. Set to true only to
+  # reach your own local server (e.g. http://127.0.0.1:8765); other internal
+  # ranges stay blocked. Missing key or read error means false.
+  allow_loopback: false
+  # Pages of the built-in browser never get a SharedWorker, and no dedicated
+  # Worker either while this is false (new Worker(...) throws): WebSocket
+  # connections opened INSIDE a Worker are not protected by the egress guard.
+  # Set to true only for pages you trust; a Worker's fetches stay guarded.
+  # Missing key or read error means false.
+  allow_workers: false
 
 memory:
   max_inject_count: 5

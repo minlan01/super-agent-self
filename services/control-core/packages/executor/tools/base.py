@@ -110,6 +110,7 @@ class ExecutionContext:
     workspace_id: str | None = None
     tenant_id: str = "default"
     _browser_context: Any = field(default=None, repr=False)
+    _browser_egress: Any = field(default=None, repr=False)
 
     @property
     def outputs_path(self) -> str:

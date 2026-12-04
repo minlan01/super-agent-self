@@ -9,14 +9,17 @@ Playwright is an optional dependency. Tools gracefully degrade when unavailable.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
+from pathlib import Path
 from typing import Any
 
 from packages.policy.ssrf_guard import validate_url
 from packages.policy.unified_registry import tool_registry
 
 from .base import ExecutionContext, ToolBase, ToolResult
+from .browser_egress import EgressConfig, install, redact_url, server_addr_is_internal
 
 logger = logging.getLogger(__name__)
 
@@ -39,9 +42,34 @@ _PLAYWRIGHT_NOT_INSTALLED = (
 )
 
 
-def _is_url_safe(url: str) -> tuple[bool, str]:
+def _is_url_safe(url: str, allow_loopback: bool = False) -> tuple[bool, str]:
     """Check URL against SSRF protection policy (DNS-resolving variant)."""
-    return validate_url(url)
+    return validate_url(url, allow_loopback=allow_loopback)
+
+
+def _load_browser_switch(key: str) -> bool:
+    """``browser.<key>`` from configs/app.yaml, read on every call like the
+    web search config.  Anything but an explicit ``true`` — missing key,
+    missing file, broken YAML — counts as False."""
+    try:
+        import yaml
+
+        with open("configs/app.yaml", encoding="utf-8") as f:
+            cfg = yaml.safe_load(f) or {}
+        browser = cfg.get("browser")
+        return isinstance(browser, dict) and browser.get(key) is True
+    except Exception:
+        return False
+
+
+def _load_allow_loopback() -> bool:
+    """``browser.allow_loopback``: the egress guard lets loopback through."""
+    return _load_browser_switch("allow_loopback")
+
+
+def _load_allow_workers() -> bool:
+    """``browser.allow_workers``: pages may create dedicated Workers."""
+    return _load_browser_switch("allow_workers")
 
 
 # ---------------------------------------------------------------------------
@@ -54,7 +82,14 @@ async def _get_page(context: ExecutionContext) -> Page:
 
     If ``context._browser_context`` is already set (from a prior call),
     a new page is created from that shared context.  Otherwise the browser
-    is launched and stored on *context* for reuse.
+    is launched and stored on *context* for reuse.  A new browser context
+    gets the egress guard (``context._browser_egress``) before its first
+    page exists, so no request can leave unguarded; service workers are
+    blocked because their requests bypass request routing, and the guard's
+    init script takes ``SharedWorker`` away from every page for the same
+    reason, ``Worker`` too unless ``browser.allow_workers`` is true
+    (``browser_egress``).  Both switches are read here, each time a context
+    is created.
     """
     global _playwright, _browser
 
@@ -67,8 +102,84 @@ async def _get_page(context: ExecutionContext) -> Page:
             _browser = await _playwright.chromium.launch(
                 headless=context.browser_headless,
             )
-        context._browser_context = await _browser.new_context()
+        browser_context = await _browser.new_context(service_workers="block")
+        try:
+            context._browser_egress = await install(
+                browser_context,
+                EgressConfig(
+                    allow_loopback=_load_allow_loopback(),
+                    allow_workers=_load_allow_workers(),
+                ),
+            )
+        except Exception:
+            # never leave an unguarded context behind
+            with contextlib.suppress(Exception):
+                await browser_context.close()
+            raise
+        context._browser_context = browser_context
     return await context._browser_context.new_page()
+
+
+async def _guard_verdict(guard: Any) -> str | None:
+    """Why a page guarded by *guard* must not be shown, or None when the
+    guard's own layers found nothing: waits for the after-the-fact checks
+    and reports the taint.  Checks that do not finish count as a block."""
+    if not await guard.settle():
+        return "egress checks did not settle"
+    return guard.taint_reason
+
+
+async def _loaded_page_verdict(
+    guard: Any, page: Page, response: Any, allow_loopback: bool
+) -> str | None:
+    """Why a loaded page must not be shown, or None when it is clean.
+
+    Three signals: the guard's taint (set by its own layers when a redirect
+    hop, a script-driven navigation or a response's peer address turned out
+    internal), the page's final URL, and the address the main document was
+    actually served from — a name may resolve internally for the browser and
+    not for the guard.  Anything that cannot be checked counts as blocked.
+    """
+    if guard is not None:
+        verdict = await _guard_verdict(guard)
+        if verdict is not None:
+            return verdict
+        safe, reason = await guard.check(page.url)
+    else:
+        safe, reason = _is_url_safe(page.url, allow_loopback)
+    if not safe:
+        return f"landed on {redact_url(page.url)}: {reason}"
+    if response is not None:
+        try:
+            addr = await response.server_addr()
+        except Exception as exc:
+            return f"main document address unavailable ({type(exc).__name__})"
+        if server_addr_is_internal(addr, allow_loopback=allow_loopback):
+            return "main document served by an internal address"
+    return None
+
+
+async def _discard_page(guard: Any, page: Page) -> None:
+    """Close a page the egress guard rejected — the whole browser context
+    if the page close stalls."""
+    try:
+        if guard is not None:
+            await guard.stop_page(page)
+        else:
+            await page.close()
+    except Exception as exc:
+        logger.warning("Error closing page blocked by egress guard: %s", exc)
+
+
+def _remove_screenshot(path: str) -> None:
+    """Delete a screenshot of a page the egress guard rejected.  One that
+    cannot be deleted is emptied, so its content is gone either way."""
+    try:
+        Path(path).unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("Could not delete screenshot blocked by egress guard: %s — %s", path, exc)
+        with contextlib.suppress(OSError):
+            Path(path).write_bytes(b"")
 
 
 async def _close_browser() -> None:
@@ -137,13 +248,26 @@ class BrowserOpen(ToolBase):
             return ToolResult(success=False, error=_PLAYWRIGHT_NOT_INSTALLED)
 
         url: str = args.get("url", "")
-        safe, reason = _is_url_safe(url)
+        allow_loopback = _load_allow_loopback()
+        safe, reason = _is_url_safe(url, allow_loopback)
         if not safe:
             return ToolResult(success=False, error=reason)
 
+        guard = None
+        page = None
         try:
             page = await _get_page(context)
-            await page.goto(url, timeout=context.browser_timeout, wait_until="load")
+            guard = context._browser_egress
+
+            response = await page.goto(url, timeout=context.browser_timeout, wait_until="load")
+
+            # the page is loaded: nothing it did on the way (redirects,
+            # script, sub-resources) may have reached past the guard before
+            # any of it is shown
+            verdict = await _loaded_page_verdict(guard, page, response, allow_loopback)
+            if verdict is not None:
+                await _discard_page(guard, page)
+                return ToolResult(success=False, error=f"Blocked by egress guard: {verdict}")
 
             title = await page.title()
 
@@ -152,12 +276,32 @@ class BrowserOpen(ToolBase):
             full_path = f"{screenshot_path}/{filename}"
             await page.screenshot(path=full_path)
 
+            # What the page started after the load event may have been answered
+            # from an internal target while the screenshot was taken: the
+            # picture is only handed out once the guard is clean again.
+            if guard is not None:
+                verdict = await _guard_verdict(guard)
+                if verdict is not None:
+                    _remove_screenshot(full_path)
+                    await _discard_page(guard, page)
+                    return ToolResult(success=False, error=f"Blocked by egress guard: {verdict}")
+
             return ToolResult(
                 success=True,
                 output={"title": title, "url": url},
                 artifacts=[full_path],
             )
         except Exception as exc:
+            if guard is not None:
+                # the guard's own layers may be the reason goto failed; let
+                # them finish before deciding what to report
+                await guard.settle()
+            if guard is not None and guard.tainted:
+                await _discard_page(guard, page)
+                return ToolResult(
+                    success=False,
+                    error=f"Blocked by egress guard: {guard.taint_reason}",
+                )
             return ToolResult(success=False, error=str(exc))
 
 

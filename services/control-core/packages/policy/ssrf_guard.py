@@ -21,6 +21,12 @@ Prevents Server-Side Request Forgery by blocking requests to:
 - NAT64 prefixes (64:ff9b::/96, 64:ff9b:1::/48) treated as internal
 - DNS rebinding via IP resolution (resolve_dns=True)
 
+``allow_loopback=True`` (default False) lifts exactly one rule: loopback —
+the loopback hostnames, loopback address literals and IPs that resolve to
+loopback (also through the IPv4-mapped / 6to4 wrappers). Every other rule
+stays as is, so private, link-local, metadata and CGNAT targets are still
+blocked while the switch is on.
+
 Used by browser tools, web extract, MCP HTTP connections, and any
 outbound HTTP request made on behalf of a user.
 """
@@ -96,7 +102,7 @@ _ALLOWED_SCHEMES = {"http", "https"}
 _BROWSER_SAFE_SCHEMES = {"about"}
 
 
-def _is_private_ip(ip_str: str) -> bool:
+def _is_private_ip(ip_str: str, *, allow_loopback: bool = False) -> bool:
     """True if *ip_str* is loopback / private (RFC1918 + fc00::/7) /
     link-local (incl. cloud metadata 169.254.169.254) / unspecified /
     multicast / reserved / carrier-grade NAT (100.64.0.0/10) / anything the
@@ -105,6 +111,11 @@ def _is_private_ip(ip_str: str) -> bool:
     internal outright. Non-web special ranges (192.88.99.0/24, 5f00::/16,
     fec0::/10) are blocked explicitly regardless of is_global. Unparseable
     input counts as private (fail-closed).
+
+    *allow_loopback* exempts the loopback range only, judged after the
+    unwrapping (so ``::ffff:127.0.0.1`` and ``2002:7f00:1::`` pass with it).
+    Metadata, CGNAT, NAT64 and the special ranges do not overlap loopback
+    and are checked first, so they are blocked either way.
     """
     try:
         addr = ipaddress.ip_address(ip_str)
@@ -114,7 +125,7 @@ def _is_private_ip(ip_str: str) -> bool:
         if addr.ipv4_mapped is not None:
             addr = addr.ipv4_mapped
         elif addr.sixtofour is not None:
-            return _is_private_ip(str(addr.sixtofour))
+            return _is_private_ip(str(addr.sixtofour), allow_loopback=allow_loopback)
         elif any(addr in net for net in _NAT64_NETWORKS):
             return True
     if addr == _METADATA_IP:
@@ -125,6 +136,8 @@ def _is_private_ip(ip_str: str) -> bool:
     # 192.88.99.0/24 are judged as the IPv4 address they denote
     if any(addr in net for net in _NON_WEB_SPECIAL_NETWORKS):
         return True
+    if allow_loopback and addr.is_loopback:
+        return False
     return (
         addr.is_loopback
         or addr.is_private
@@ -162,15 +175,17 @@ def _parse_host_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address |
         return None
 
 
-def _is_blocked_hostname(hostname: str) -> bool:
+def _is_blocked_hostname(hostname: str, *, allow_loopback: bool = False) -> bool:
     lower = hostname.lower()
     if lower in _BLOCKED_HOSTNAMES:
-        return True
+        # the loopback names are the only hostnames the switch lifts; the
+        # suffix rules below (e.g. *.localhost) are untouched by it
+        return not allow_loopback
     for suffix in _BLOCKED_SUFFIXES:
         if lower.endswith(suffix) or lower == suffix[1:]:
             return True
     addr = _parse_host_ip(lower)
-    if addr is not None and _is_private_ip(str(addr)):
+    if addr is not None and _is_private_ip(str(addr), allow_loopback=allow_loopback):
         return True
     return False
 
@@ -243,13 +258,18 @@ def _normalize_host(hostname: str) -> str:
     return hostname
 
 
-def validate_url(url: str, *, resolve_dns: bool = True) -> tuple[bool, str]:
+def validate_url(
+    url: str, *, resolve_dns: bool = True, allow_loopback: bool = False
+) -> tuple[bool, str]:
     """Validate a URL for SSRF safety.
 
     Args:
         url: The URL to validate.
         resolve_dns: If True, resolve the hostname and check the IP.
             Set to False when DNS resolution is not desired (e.g. offline).
+        allow_loopback: If True, exempt loopback only (loopback hostnames,
+            loopback address literals and hostnames resolving to loopback).
+            Default False keeps every rule in force.
 
     Returns:
         (is_safe, reason) — is_safe is True if the URL is allowed.
@@ -282,7 +302,7 @@ def validate_url(url: str, *, resolve_dns: bool = True) -> tuple[bool, str]:
         # normalization, control characters or broken IDNA all block the URL.
         return False, "Blocked hostname: invalid characters"
 
-    if _is_blocked_hostname(hostname):
+    if _is_blocked_hostname(hostname, allow_loopback=allow_loopback):
         addr = _parse_host_ip(hostname)
         detail = f" (numeric form of {addr})" if addr is not None else ""
         return False, f"Blocked hostname: {hostname}{detail}"
@@ -299,16 +319,30 @@ def validate_url(url: str, *, resolve_dns: bool = True) -> tuple[bool, str]:
 
         for family, _type, _proto, _canon, sockaddr in addr_infos:
             ip_str = sockaddr[0]
-            if _is_private_ip(ip_str):
+            if _is_private_ip(ip_str, allow_loopback=allow_loopback):
                 return False, f"Resolved to private IP: {ip_str} for hostname {hostname}"
 
     return True, "ok"
 
 
-def validate_url_fast(url: str) -> tuple[bool, str]:
+def validate_url_fast(url: str, *, allow_loopback: bool = False) -> tuple[bool, str]:
     """Fast SSRF check without DNS resolution.
 
     Use this for high-frequency checks where DNS resolution would be
-    too slow. Falls back to hostname-based checks only.
+    too slow. Falls back to hostname-based checks only. *allow_loopback*
+    exempts loopback hostnames and address literals (see ``validate_url``).
     """
-    return validate_url(url, resolve_dns=False)
+    return validate_url(url, resolve_dns=False, allow_loopback=allow_loopback)
+
+
+def is_internal_ip(ip: str, *, allow_loopback: bool = False) -> bool:
+    """True if *ip* is an internal address (loopback, RFC1918, link-local,
+    metadata, CGNAT, NAT64, anything not globally routable).
+
+    Public wrapper around the guard's IP classification for callers that
+    already hold a peer address instead of a URL — the browser egress guard
+    judges the IP a response actually came from, which no URL check can
+    vouch for. Unparseable input counts as internal (fail-closed).
+    *allow_loopback* exempts the loopback range only.
+    """
+    return _is_private_ip(ip, allow_loopback=allow_loopback)

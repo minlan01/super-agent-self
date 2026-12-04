@@ -14,6 +14,7 @@ from packages.policy.ssrf_guard import (
     _is_private_ip,
     _normalize_host,
     _parse_host_ip,
+    is_internal_ip,
     validate_url,
     validate_url_fast,
 )
@@ -659,3 +660,214 @@ class TestInetAtonTrailingGarbage:
     def test_normalize_host_raises(self, host):
         with pytest.raises(ValueError):
             _normalize_host(host)
+
+
+# ---------------------------------------------------------------------------
+# allow_loopback: the browser self-test switch. Lifts the loopback rule and
+# nothing else; the default keeps every rule exactly as before.
+# ---------------------------------------------------------------------------
+
+_LOOPBACK_URLS = [
+    "http://127.0.0.1:8765/",
+    "http://localhost:8765/",
+    "http://[::1]:8765/",
+]
+
+_STILL_BLOCKED_URLS = [
+    "http://10.0.0.1/",
+    "http://172.16.0.1/",
+    "http://192.168.1.1/",
+    "http://169.254.169.254/latest/meta-data/",
+    "http://100.100.100.200/",
+    "http://[fd00::1]/",
+    "http://[fe80::1]/",
+]
+
+
+def _fake_loopback_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    """Resolve every hostname to both loopback addresses — no network."""
+    return [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port or 0)),
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", port or 0, 0, 0)),
+    ]
+
+
+class TestAllowLoopback:
+    @pytest.mark.parametrize("url", _LOOPBACK_URLS)
+    def test_switch_on_allows_loopback_without_dns(self, url):
+        ok, reason = validate_url_fast(url, allow_loopback=True)
+        assert ok is True, reason
+
+    @pytest.mark.parametrize("url", _LOOPBACK_URLS)
+    def test_switch_on_allows_loopback_resolving_to_loopback(self, monkeypatch, url):
+        monkeypatch.setattr(socket, "getaddrinfo", _fake_loopback_getaddrinfo)
+        ok, reason = validate_url(url, allow_loopback=True)
+        assert ok is True, reason
+
+    def test_switch_on_allows_loopback_literal_through_the_real_resolver(self):
+        # 127.0.0.1 is a literal: getaddrinfo answers it locally, no DNS needed
+        ok, reason = validate_url("http://127.0.0.1:8765/", allow_loopback=True)
+        assert ok is True, reason
+
+    @pytest.mark.parametrize("url", _LOOPBACK_URLS)
+    def test_default_still_blocks_loopback(self, url):
+        ok, _ = validate_url(url)
+        assert ok is False, url
+        ok, _ = validate_url_fast(url)
+        assert ok is False, url
+
+    @pytest.mark.parametrize("url", _STILL_BLOCKED_URLS)
+    def test_switch_on_keeps_the_other_internal_ranges_blocked(self, url):
+        ok, reason = validate_url(url, allow_loopback=True)
+        assert ok is False, reason
+        ok, reason = validate_url_fast(url, allow_loopback=True)
+        assert ok is False, reason
+
+    @pytest.mark.parametrize("host", [
+        "localhost.localdomain",
+        "ip6-localhost",
+        "ip6-loopback",
+    ])
+    def test_switch_on_allows_the_other_loopback_hostnames(self, host):
+        ok, reason = validate_url_fast(f"http://{host}:8765/", allow_loopback=True)
+        assert ok is True, reason
+        ok, _ = validate_url_fast(f"http://{host}:8765/")
+        assert ok is False, host
+
+    def test_switch_on_is_case_insensitive(self):
+        ok, reason = validate_url_fast("http://LOCALHOST:8765/", allow_loopback=True)
+        assert ok is True, reason
+
+    @pytest.mark.parametrize("url", [
+        "http://app.localhost:8765/",     # *.localhost is a suffix rule, not the loopback name
+        "http://printer.local/",
+        "http://db.internal/",
+    ])
+    def test_switch_on_leaves_the_suffix_rules_alone(self, url):
+        ok, reason = validate_url_fast(url, allow_loopback=True)
+        assert ok is False, reason
+
+    @pytest.mark.parametrize("url", [
+        "http://user@127.0.0.1:8765/",    # userinfo stays rejected
+        "ftp://127.0.0.1/",               # scheme stays rejected
+        "file://127.0.0.1/etc/passwd",
+    ])
+    def test_switch_on_leaves_userinfo_and_scheme_rules_alone(self, url):
+        ok, reason = validate_url_fast(url, allow_loopback=True)
+        assert ok is False, reason
+
+    @pytest.mark.parametrize("url", [
+        "http://[::ffff:127.0.0.1]:8765/",   # IPv4-mapped loopback
+        "http://[2002:7f00:0001::]:8765/",   # 6to4 wrapping 127.0.0.1
+        "http://2130706433:8765/",           # decimal 127.0.0.1
+        "http://127.1:8765/",                # shortened 127.0.0.1
+    ])
+    def test_switch_on_allows_wrapped_loopback_literals(self, url):
+        ok, reason = validate_url_fast(url, allow_loopback=True)
+        assert ok is True, reason
+        ok, _ = validate_url_fast(url)
+        assert ok is False, url
+
+    @pytest.mark.parametrize("url", [
+        "http://[::ffff:10.0.0.1]:8765/",    # IPv4-mapped private
+        "http://[64:ff9b::7f00:1]:8765/",    # NAT64 of 127.0.0.1: internal outright
+    ])
+    def test_switch_on_keeps_wrappers_and_nat64_blocked(self, url):
+        ok, reason = validate_url_fast(url, allow_loopback=True)
+        assert ok is False, reason
+
+    def test_switch_on_allows_name_resolving_to_loopback(self, monkeypatch):
+        monkeypatch.setattr(socket, "getaddrinfo", _fake_loopback_getaddrinfo)
+        ok, reason = validate_url("https://myapp.example.org/", allow_loopback=True)
+        assert ok is True, reason
+        # without the switch the very same answer is blocked
+        ok, reason = validate_url("https://myapp.example.org/")
+        assert ok is False
+        assert "Resolved to private IP" in reason
+
+    def test_switch_on_blocks_name_resolving_to_private(self, monkeypatch):
+        def fake(host, port, family=0, type=0, proto=0, flags=0):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", port or 0))]
+
+        monkeypatch.setattr(socket, "getaddrinfo", fake)
+        ok, reason = validate_url("https://myapp.example.org/", allow_loopback=True)
+        assert ok is False
+        assert "Resolved to private IP: 10.0.0.5" in reason
+
+    def test_switch_on_blocks_name_resolving_to_loopback_and_private(self, monkeypatch):
+        def fake(host, port, family=0, type=0, proto=0, flags=0):
+            return [
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port or 0)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.20", port or 0)),
+            ]
+
+        monkeypatch.setattr(socket, "getaddrinfo", fake)
+        ok, reason = validate_url("https://myapp.example.org/", allow_loopback=True)
+        assert ok is False
+        assert "Resolved to private IP: 192.168.1.20" in reason
+
+    def test_switch_on_fails_closed_when_dns_fails(self, monkeypatch):
+        def boom(*args, **kwargs):
+            raise socket.gaierror("nope")
+
+        monkeypatch.setattr(socket, "getaddrinfo", boom)
+        ok, reason = validate_url("https://myapp.example.org/", allow_loopback=True)
+        assert ok is False
+        assert reason.startswith("DNS resolution failed")
+
+
+class TestIsInternalIp:
+    @pytest.mark.parametrize("ip", [
+        "127.0.0.1",
+        "127.8.8.8",
+        "::1",
+        "::ffff:127.0.0.1",
+        "2002:7f00:1::",
+        "10.0.0.1",
+        "172.16.0.1",
+        "192.168.1.1",
+        "169.254.169.254",
+        "100.100.100.200",
+        "fd00::1",
+        "fe80::1",
+        "0.0.0.0",
+        "::ffff:10.0.0.1",
+        "64:ff9b::7f00:1",
+        "not-an-ip",
+        "",
+    ])
+    def test_internal_by_default(self, ip):
+        assert is_internal_ip(ip) is True, ip
+
+    @pytest.mark.parametrize("ip", [
+        "8.8.8.8",
+        "93.184.216.34",
+        "2606:2800:220:1:248:1893:25c8:1946",
+    ])
+    @pytest.mark.parametrize("allow_loopback", [False, True])
+    def test_public_stays_external(self, ip, allow_loopback):
+        assert is_internal_ip(ip, allow_loopback=allow_loopback) is False, ip
+
+    @pytest.mark.parametrize("ip", [
+        "127.0.0.1",
+        "127.8.8.8",
+        "::1",
+        "::ffff:127.0.0.1",
+        "2002:7f00:1::",
+    ])
+    def test_switch_exempts_loopback_only(self, ip):
+        assert is_internal_ip(ip, allow_loopback=True) is False, ip
+        assert is_internal_ip(ip, allow_loopback=False) is True, ip
+
+    @pytest.mark.parametrize("ip", [
+        "10.0.0.1",
+        "169.254.169.254",
+        "100.100.100.200",
+        "::ffff:10.0.0.1",
+        "64:ff9b::7f00:1",
+        "fd00::1",
+        "not-an-ip",
+        "",
+    ])
+    def test_switch_keeps_everything_else_internal(self, ip):
+        assert is_internal_ip(ip, allow_loopback=True) is True, ip

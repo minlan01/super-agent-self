@@ -33,7 +33,7 @@ myself = "apps.personal_shell.cli:app"
 
 [project.optional-dependencies]
 browser = [
-    "playwright>=1.42",
+    "playwright>=1.48",
 ]
 docx = [
     "python-docx>=1.1",
