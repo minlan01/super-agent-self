@@ -90,20 +90,32 @@ def resolve_transport(
         ValueError: If api_mode is unknown or provider_type has no
             api_mode mapping.
     """
+    # DeepSeek reasoning models need reasoning_content echoed back on every
+    # assistant turn; other OpenAI-compatible endpoints may reject the unknown
+    # message field, so only DeepSeek opts in -- on every resolution path,
+    # explicit api_mode and base_url included (B5-W3).
+    _emit = provider_type == "deepseek"
     if api_mode:
         cls = _TRANSPORTS.get(api_mode)
         if cls is None:
             raise ValueError(f"Unknown api_mode '{api_mode}'. Available: {list(_TRANSPORTS)}")
+        if _emit and cls is OpenAICompatibleTransport:
+            return OpenAICompatibleTransport(emit_reasoning_content=True)
         return cls()
     if provider_type:
         mode = _PROVIDER_TYPE_API_MODES.get(provider_type)
         if mode is None:
             raise ValueError(f"provider_type '{provider_type}' has no api_mode mapping")
+        if _emit:
+            return OpenAICompatibleTransport(emit_reasoning_content=True)
         return _TRANSPORTS[mode]()
     if base_url:
         for host, mode in _BASE_URL_API_MODE_HINTS.items():
             if host in base_url:
-                return _TRANSPORTS[mode]()
+                cls = _TRANSPORTS[mode]
+                if _emit and cls is OpenAICompatibleTransport:
+                    return OpenAICompatibleTransport(emit_reasoning_content=True)
+                return cls()
     return _TRANSPORTS["chat_completions"]()
 
 _module_router: ProviderRouter | None = None

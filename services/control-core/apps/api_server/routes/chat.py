@@ -675,7 +675,9 @@ async def _llm_chat_reply(
 
     messages = [LLMMessage(role="system", content=system_prompt)]
     for h in history:
-        messages.append(LLMMessage(role=h["role"], content=h["content"]))
+        messages.append(
+            LLMMessage(role=h["role"], content=h["content"], thinking=h.get("thinking"))
+        )
     messages.append(LLMMessage(role="user", content=message))
 
     if provider_override:

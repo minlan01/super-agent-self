@@ -123,7 +123,13 @@ class PlannerService:
                         "Plan attempt %d: empty LLM response (%d/3) — nudging",
                         attempt + 1, empty_responses,
                     )
-                    messages.append(LLMMessage(role="assistant", content="(empty response)"))
+                    # Retry request must carry the assistant turn's reasoning
+                    # (reasoning_content) or DeepSeek loses the CoT context (B5-W1).
+                    messages.append(LLMMessage(
+                        role="assistant",
+                        content="(empty response)",
+                        thinking=getattr(response, "thinking_content", None) or None,
+                    ))
                     messages.append(LLMMessage(
                         role="user",
                         content="Your previous response was empty. Reply with the "
@@ -170,8 +176,12 @@ class PlannerService:
                 except Exception:
                     pass  # classification/compression must never mask the retry
 
+                try:
+                    failure_thinking = getattr(response, "thinking_content", None) or None
+                except NameError:
+                    failure_thinking = None  # generate() itself raised, no response
                 messages.append(
-                    LLMMessage(role="assistant", content="{}")
+                    LLMMessage(role="assistant", content="{}", thinking=failure_thinking)
                 )
                 # Truncation guard (Pi pattern): unbalanced braces mean the
                 # JSON was cut off by max_tokens — executing a partial plan

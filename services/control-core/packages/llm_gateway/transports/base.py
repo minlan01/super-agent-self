@@ -27,6 +27,8 @@ class NormalizedResponse:
     tool_calls: list = field(default_factory=list)
     finish_reason: str = "stop"
     raw: Any = None
+    # Chain-of-thought from reasoning models (DeepSeek ``reasoning_content``).
+    reasoning_content: str = ""
 
 
 class ProviderTransport(ABC):

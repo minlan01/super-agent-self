@@ -38,6 +38,7 @@ class LLMStreamChunk:
     model: str = ""
     provider: str = ""
     finished: bool = False
+    thinking: str = ""  # accumulated chain-of-thought, set on the final chunk
 
 
 @dataclass

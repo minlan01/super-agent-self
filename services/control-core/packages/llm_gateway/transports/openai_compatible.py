@@ -22,19 +22,31 @@ class OpenAICompatibleTransport(ProviderTransport):
         max_tokens: int = 4096,
         temperature: float = 0.1,
         extra_body: dict[str, Any] | None = None,
+        emit_reasoning_content: bool = False,
     ) -> None:
         super().__init__()
         self.model = model
         self.max_tokens = max_tokens
         self.temperature = temperature
         self.extra_body = extra_body or {}
+        # DeepSeek-only: echo ``reasoning_content`` on assistant turns. Other
+        # OpenAI-compatible endpoints may 400 on the unknown message field.
+        self.emit_reasoning_content = emit_reasoning_content
 
     @property
     def api_mode(self) -> str:
         return "chat_completions"
 
     def convert_messages(self, messages: list[LLMMessage]) -> list[dict[str, str]]:
-        return [{"role": m.role, "content": m.content} for m in messages]
+        converted: list[dict[str, str]] = []
+        for m in messages:
+            msg = {"role": m.role, "content": m.content}
+            if self.emit_reasoning_content and m.role == "assistant" and m.thinking:
+                # DeepSeek requires the chain-of-thought on every reasoning
+                # assistant turn; dropping it silently shifts the signature.
+                msg["reasoning_content"] = m.thinking
+            converted.append(msg)
+        return converted
 
     def convert_tools(self, tools: list[Any] | None) -> list[Any]:
         # The gateway has no tool path yet; pass through unchanged.
@@ -79,8 +91,11 @@ class OpenAICompatibleTransport(ProviderTransport):
         choice = raw["choices"][0]
         msg = choice.get("message") or {}
         finish_reason = choice.get("finish_reason") or "stop"
+        # DeepSeek R1/V3 chain-of-thought; some endpoints use ``reasoning``.
+        reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""
         return NormalizedResponse(
             content=msg.get("content", ""),
             finish_reason=self.map_finish_reason(finish_reason),
             raw=raw,
+            reasoning_content=reasoning,
         )

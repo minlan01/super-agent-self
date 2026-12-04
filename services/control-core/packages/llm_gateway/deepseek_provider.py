@@ -30,11 +30,14 @@ class DeepSeekProvider(BaseLLMProvider):
         self.extra_body: dict[str, Any] = config.get("extra_body", {})
         self.name: str = config.get("name", "deepseek")
         # Wire-format data path lives in the transport (ported from Hermes).
+        # DeepSeek is the only OpenAI-compatible endpoint that accepts the
+        # reasoning_content field on assistant turns, so it is enabled here.
         self._transport = OpenAICompatibleTransport(
             model=self.model,
             max_tokens=self.max_tokens,
             temperature=self.temperature,
             extra_body=self.extra_body,
+            emit_reasoning_content=True,
         )
 
     def _build_headers(self) -> dict[str, str]:
@@ -113,6 +116,7 @@ class DeepSeekProvider(BaseLLMProvider):
             provider=self.name,
             usage=usage,
             raw=normalized.raw,
+            thinking_content=normalized.reasoning_content or None,
         )
 
     async def generate(self, messages: list[LLMMessage], **kwargs) -> LLMResponse:
@@ -160,6 +164,9 @@ class DeepSeekProvider(BaseLLMProvider):
         body["stream"] = True
         url = f"{self.base_url}/chat/completions"
         client = await self._get_client()
+        # Reasoning deltas accumulate separately and ride the final chunk so
+        # they never leak into the content stream.
+        reasoning_parts: list[str] = []
 
         try:
             async with client.stream(
@@ -171,11 +178,20 @@ class DeepSeekProvider(BaseLLMProvider):
                         continue
                     data_str = line[6:].strip()
                     if data_str == "[DONE]":
-                        yield LLMStreamChunk(delta="", model=self.model, provider=self.name, finished=True)
+                        yield LLMStreamChunk(
+                            delta="",
+                            model=self.model,
+                            provider=self.name,
+                            finished=True,
+                            thinking="".join(reasoning_parts),
+                        )
                         return
                     try:
                         chunk = json.loads(data_str)
                         delta = chunk.get("choices", [{}])[0].get("delta", {})
+                        reasoning = delta.get("reasoning_content", "")
+                        if reasoning:
+                            reasoning_parts.append(reasoning)
                         content = delta.get("content", "")
                         if content:
                             yield LLMStreamChunk(

@@ -27,7 +27,10 @@ async def stream_response(
     from packages.llm_gateway.provider_router import ProviderRouter
 
     router = ProviderRouter()
-    llm_messages = [LLMMessage(role=m["role"], content=m["content"]) for m in messages]
+    llm_messages = [
+        LLMMessage(role=m["role"], content=m["content"], thinking=m.get("thinking"))
+        for m in messages
+    ]
 
     collected: list[str] = []
 
@@ -71,7 +74,10 @@ async def stream_response_live(
     from packages.llm_gateway.provider_router import ProviderRouter
 
     router = ProviderRouter()
-    llm_messages = [LLMMessage(role=m["role"], content=m["content"]) for m in messages]
+    llm_messages = [
+        LLMMessage(role=m["role"], content=m["content"], thinking=m.get("thinking"))
+        for m in messages
+    ]
 
     collected: list[str] = []
 
