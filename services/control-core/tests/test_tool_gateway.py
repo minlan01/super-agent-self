@@ -16,6 +16,7 @@ from packages.execution.effect_journal import EffectJournal
 from packages.execution.lease_manager import LeaseManager
 from packages.executor.tool_gateway import ToolGateway
 from packages.executor.tools.base import ExecutionContext, ToolBase, ToolResult
+from packages.policy.allow_rules import compute_args_hash
 from packages.policy.grant_issuer import GrantIssuer
 
 
@@ -81,12 +82,19 @@ def _setup_gateway(db: Session, tool: ToolBase) -> tuple[ToolGateway, GrantIssue
     return gateway, gi, lm
 
 
-def _issue_grant_and_lease(gi, lm, db, risk="low"):
-    """Helper: issue a grant + acquire a lease, return (handle, lease_id)."""
+def _issue_grant_and_lease(gi, lm, db, risk="low", args=None):
+    """Helper: issue a grant + acquire a lease, return (handle, lease_id).
+
+    A′8: binds the fields the gateway compares (args hash, tool name,
+    security digest) so the grant matches what invoke() presents.
+    """
+    if args is None:
+        args = {}
     issued = gi.issue(
         tenant_id="t1", step_run_id="s1", tool_name="file.read",
-        bound_args_hash="a" * 64, risk_level=risk,
-        resource_scope={}, security_context_digest="b" * 64,
+        bound_args_hash=compute_args_hash(args), risk_level=risk,
+        resource_scope={"_tool_name": "file.read"},
+        security_context_digest="c" * 64,
         approval_resolution_id="res-1" if risk in ("high", "critical") else None,
     )
     lease = lm.acquire(tenant_id="t1", worker_id="w1", step_run_id="s1")
@@ -98,7 +106,9 @@ class TestToolGateway:
         """file.read(Low): grant -> lease -> effect -> adapter -> CONFIRMED."""
         tool = FakeTool()
         gw, gi, lm = _setup_gateway(db_session, tool)
-        handle, lease_id, _ = _issue_grant_and_lease(gi, lm, db_session)
+        handle, lease_id, _ = _issue_grant_and_lease(
+            gi, lm, db_session, args={"path": "/tmp/test.txt"},
+        )
 
         ctx = ExecutionContext(task_id="t1", step_id="s1", tool_timeout=10)
         result = pytest.run_coroutine_as_async = None  # placeholder
@@ -108,6 +118,7 @@ class TestToolGateway:
             handle=handle, lease_id=lease_id,
             tool_name="file.read", args={"path": "/tmp/test.txt"},
             context=ctx, tenant_id="t1",
+            security_context_digest="c" * 64,
         ))
 
         assert result.success is True
@@ -139,6 +150,7 @@ class TestToolGateway:
             handle="invalid-handle", lease_id=lease.lease_id,
             tool_name="file.read", args={},
             context=ctx, tenant_id="t1",
+            security_context_digest="c" * 64,
         ))
 
         assert result.success is False
@@ -160,6 +172,7 @@ class TestToolGateway:
             handle=handle, lease_id=lease_id,
             tool_name="file.read", args={},
             context=ctx, tenant_id="t1",
+            security_context_digest="c" * 64,
         ))
 
         assert result.success is False
@@ -181,6 +194,7 @@ class TestToolGateway:
             handle=handle, lease_id=lease_id,
             tool_name="file.read", args={},
             context=ctx, tenant_id="t1",
+            security_context_digest="c" * 64,
         ))
 
         assert result.success is False
@@ -201,6 +215,7 @@ class TestToolGateway:
             handle=handle, lease_id=lease_id,
             tool_name="file.read", args={},
             context=ctx, tenant_id="t1",
+            security_context_digest="c" * 64,
         ))
 
         assert result.success is False
@@ -225,6 +240,7 @@ class TestToolGateway:
             handle=handle, lease_id=lease_id,
             tool_name="file.read", args={},
             context=ctx, tenant_id="t1",
+            security_context_digest="c" * 64,
         ))
         assert result.success is False
         assert "lease" in result.error.lower()
@@ -240,10 +256,18 @@ class TestToolGateway:
             handle=handle, lease_id=lease_id,
             tool_name="file.read", args={},
             context=ctx, tenant_id="t1",
+            security_context_digest="c" * 64,
         ))
 
         assert result.success is False
         assert result.receipt_status == ReceiptStatusDB.FAILED
+
+        from packages.db.repositories.receipt_repo import ReceiptRepository
+        receipt = ReceiptRepository.get_by_effect(
+            db_session, tenant_id="t1", effect_id=result.effect_id,
+        )
+        # Failed by the TOOL, not by grant binding (A′8 review W3).
+        assert receipt.error_code == "TOOL_ERROR"
 
         ej = EffectJournal(db_session)
         effect = ej.get_effect(result.effect_id)
@@ -261,6 +285,7 @@ class TestToolGateway:
             handle=handle, lease_id=lease_id,
             tool_name="file.read", args={},
             context=ctx, tenant_id="t1",
+            security_context_digest="c" * 64,
         ))
 
         assert result.success is False
@@ -283,6 +308,7 @@ class TestToolGateway:
             handle=handle, lease_id=lease_id,
             tool_name="file.read", args={},
             context=ctx, tenant_id="t1",
+            security_context_digest="c" * 64,
         ))
         assert r1.success is True
 
@@ -291,6 +317,7 @@ class TestToolGateway:
             handle=handle, lease_id=lease_id,
             tool_name="file.read", args={},
             context=ctx, tenant_id="t1",
+            security_context_digest="c" * 64,
         ))
         assert r2.success is False
         assert "consumed" in r2.error.lower() or "grant" in r2.error.lower()
@@ -311,6 +338,7 @@ class TestToolGateway:
             handle=handle, lease_id=lease_id,
             tool_name="file.read", args={},
             context=ctx, tenant_id="t1",
+            security_context_digest="c" * 64,
         ))
 
         # Even though adapter crashed, Effect exists and is in a terminal state

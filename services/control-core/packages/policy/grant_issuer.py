@@ -54,6 +54,8 @@ class VerifiedGrant:
     expires_at: datetime
     valid: bool
     reason: str = ""
+    resolution_id: str | None = None
+    security_context_digest: str = ""
 
 
 class GrantIssuer:
@@ -183,6 +185,8 @@ class GrantIssuer:
             risk_level=grant.risk_level,
             expires_at=grant.expires_at,
             valid=True,
+            resolution_id=grant.approval_resolution_id,
+            security_context_digest=grant.security_context_digest,
         )
 
     def consume(self, handle: str) -> bool:

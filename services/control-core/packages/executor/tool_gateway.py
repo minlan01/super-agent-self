@@ -86,6 +86,8 @@ class ToolGateway:
         effect_class: EffectClassDB = EffectClassDB.READ_ONLY,
         tenant_id: str = "default",
         security_context_digest: str = "",
+        risk_level: str | None = None,
+        resolution_id: str | None = None,
     ) -> GatewayResult:
         """Execute a tool through the full security chain.
 
@@ -98,6 +100,10 @@ class ToolGateway:
             effect_class: Side-effect classification (drives retry policy).
             tenant_id: Tenant scope.
             security_context_digest: Digest of the security context bound to grant.
+            risk_level: Caller-side risk level; when None the risk binding is
+                not compared (legacy callers).
+            resolution_id: Approval resolution presented by the caller
+                (None == None passes for approval-free grants).
 
         Returns:
             GatewayResult with success/failure + effect_id + receipt_status.
@@ -141,6 +147,68 @@ class ToolGateway:
             )
 
         fencing_token = lease.fencing_token
+
+        # ── Step 2.5: Full grant-binding comparison (A′8) ──
+        # Every binding dimension recorded at issue time must match what the
+        # caller presents now.  Any mismatch fails closed BEFORE consume and
+        # before any adapter call.  Grants issued before A′8 (TTL 300s) lack
+        # the "_tool_name" key in resource_scope and are rejected by design.
+        args_hash = self._args_hash(args)
+        mismatches: list[str] = []
+        if verified.tenant_id != tenant_id:
+            mismatches.append("tenant_id")
+        if verified.tenant_id != lease.tenant_id:
+            mismatches.append("lease_tenant_id")
+        if verified.step_run_id != context.step_id:
+            mismatches.append("step_run_id")
+        if verified.step_run_id != lease.step_run_id:
+            mismatches.append("lease_step_run_id")
+        if verified.bound_args_hash != args_hash:
+            mismatches.append("bound_args_hash")
+        if risk_level is not None and verified.risk_level != risk_level:
+            mismatches.append("risk_level")
+        if verified.resolution_id != resolution_id:
+            mismatches.append("resolution_id")
+        if verified.security_context_digest and (
+            verified.security_context_digest != security_context_digest
+        ):
+            mismatches.append("security_context_digest")
+        if verified.resource_scope.get("_tool_name") != tool_name:
+            mismatches.append("tool_name")
+
+        if mismatches:
+            fields = ", ".join(mismatches)
+            logger.warning(
+                "ToolGateway: grant binding mismatch for %s (grant=%s): %s",
+                tool_name, verified.grant_id, fields,
+            )
+            # Audit: record the rejected attempt as a FAILED effect, under the
+            # grant's real tenant/step (not caller-presented values).
+            prepared = self.effect_journal.prepare(
+                tenant_id=verified.tenant_id,
+                step_run_id=verified.step_run_id,
+                grant_id=verified.grant_id,
+                lease_id=lease_id,
+                fencing_token=fencing_token,
+                tool_name=tool_name,
+                effect_class=effect_class,
+                security_context_digest=security_context_digest or verified.resource_scope.get("_sec_digest", ""),
+            )
+            self.effect_journal.finalize(
+                tenant_id=verified.tenant_id,
+                effect_id=prepared.effect_id,
+                receipt_status=ReceiptStatusDB.FAILED,
+                error_code="GRANT_BINDING_MISMATCH",
+                error_message=f"grant binding mismatch: {fields}",
+                tool_name=tool_name,
+                args_hash=args_hash,
+            )
+            return GatewayResult(
+                success=False,
+                effect_id=prepared.effect_id,
+                receipt_status=ReceiptStatusDB.FAILED,
+                error=f"Grant binding mismatch: {fields}",
+            )
 
         # ── Step 3: Look up tool adapter ──
         tool = self._get_tool(tool_name)

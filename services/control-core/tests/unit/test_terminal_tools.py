@@ -31,6 +31,7 @@ from packages.platform.windows.terminal_tools import (
     TerminalRead,
     TerminalWrite,
 )
+from packages.policy.allow_rules import compute_args_hash
 from packages.policy.grant_issuer import GrantIssuer
 from packages.policy.unified_registry import tool_registry
 
@@ -218,9 +219,9 @@ async def test_terminal_open_executes_through_tool_gateway(
             tenant_id="tenant-1",
             step_run_id="step-1",
             tool_name="terminal.open",
-            bound_args_hash="a" * 64,
+            bound_args_hash=compute_args_hash({"args": ["/d", "/q"]}),
             risk_level="high",
-            resource_scope={"workspace_id": "workspace-1"},
+            resource_scope={"workspace_id": "workspace-1", "_tool_name": "terminal.open"},
             security_context_digest="b" * 64,
             approval_resolution_id="approval-1",
         )
@@ -239,6 +240,7 @@ async def test_terminal_open_executes_through_tool_gateway(
             effect_class=EffectClassDB.NON_RETRYABLE,
             tenant_id="tenant-1",
             security_context_digest="b" * 64,
+            resolution_id="approval-1",
         )
 
         assert result.success is True

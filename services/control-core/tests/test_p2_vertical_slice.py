@@ -39,6 +39,7 @@ from packages.execution.effect_journal import EffectJournal
 from packages.execution.lease_manager import LeaseManager
 from packages.executor.tool_gateway import ToolGateway
 from packages.executor.tools.base import ExecutionContext, ToolBase, ToolResult
+from packages.policy.allow_rules import compute_args_hash
 from packages.policy.grant_issuer import GrantIssuer
 
 
@@ -100,9 +101,10 @@ class TestLowRiskVerticalSlice:
         # 1. Policy would return GRANT (we simulate by issuing grant directly)
         issued = gi.issue(
             tenant_id="t1", step_run_id="s1", tool_name="file.read",
-            bound_args_hash="a" * 64, risk_level="low",
-            resource_scope={"workspace_id": "w1"},
-            security_context_digest="b" * 64,
+            bound_args_hash=compute_args_hash({"path": "/workspace/test.txt"}),
+            risk_level="low",
+            resource_scope={"workspace_id": "w1", "_tool_name": "file.read"},
+            security_context_digest="c" * 64,
         )
 
         # 2. Acquire lease
@@ -114,6 +116,7 @@ class TestLowRiskVerticalSlice:
             handle=issued.handle, lease_id=lease.lease_id,
             tool_name="file.read", args={"path": "/workspace/test.txt"},
             context=ctx, tenant_id="t1",
+            security_context_digest="c" * 64,
             effect_class=EffectClassDB.READ_ONLY,
         ))
 
@@ -179,9 +182,10 @@ class TestHighRiskVerticalSlice:
         # 5. Now GrantIssuer can issue with the resolution_id
         issued = gi.issue(
             tenant_id="t1", step_run_id="s1", tool_name="file.delete",
-            bound_args_hash="a" * 64, risk_level="high",
-            resource_scope={"workspace_id": "w1"},
-            security_context_digest="sc" * 32,
+            bound_args_hash=compute_args_hash({"path": "/workspace/secret.txt"}),
+            risk_level="high",
+            resource_scope={"workspace_id": "w1", "_tool_name": "file.delete"},
+            security_context_digest="c" * 64,
             approval_resolution_id=resolution.resolution_id,
         )
 
@@ -192,7 +196,9 @@ class TestHighRiskVerticalSlice:
             handle=issued.handle, lease_id=lease.lease_id,
             tool_name="file.delete", args={"path": "/workspace/secret.txt"},
             context=ctx, tenant_id="t1",
+            security_context_digest="c" * 64,
             effect_class=EffectClassDB.NON_RETRYABLE,
+            resolution_id=resolution.resolution_id,
         ))
 
         # 7. Assertions
@@ -246,8 +252,9 @@ class TestSecurityInvariants:
         gi, lm, ej, gw = _build_stack(db_session, tool)
         issued = gi.issue(
             tenant_id="t1", step_run_id="s1", tool_name="file.read",
-            bound_args_hash="a" * 64, risk_level="low",
-            resource_scope={}, security_context_digest="b" * 64,
+            bound_args_hash=compute_args_hash({}), risk_level="low",
+            resource_scope={"_tool_name": "file.read"},
+            security_context_digest="c" * 64,
         )
         lease = lm.acquire(tenant_id="t1", worker_id="w1", step_run_id="s1")
         ctx = ExecutionContext(task_id="t1", step_id="s1")
@@ -256,6 +263,7 @@ class TestSecurityInvariants:
         r1 = asyncio.run(gw.invoke(
             handle=issued.handle, lease_id=lease.lease_id,
             tool_name="file.read", args={}, context=ctx, tenant_id="t1",
+            security_context_digest="c" * 64,
         ))
         assert r1.success is True
 
@@ -264,6 +272,7 @@ class TestSecurityInvariants:
         r2 = asyncio.run(gw.invoke(
             handle=issued.handle, lease_id=lease2.lease_id,
             tool_name="file.read", args={}, context=ctx, tenant_id="t1",
+            security_context_digest="c" * 64,
         ))
         assert r2.success is False
 
@@ -286,6 +295,7 @@ class TestSecurityInvariants:
         r = asyncio.run(gw.invoke(
             handle=issued.handle, lease_id=l1.lease_id,
             tool_name="file.read", args={}, context=ctx, tenant_id="t1",
+            security_context_digest="c" * 64,
         ))
         assert r.success is False
         assert "lease" in r.error.lower()
@@ -307,6 +317,7 @@ class TestSecurityInvariants:
         r = asyncio.run(gw.invoke(
             handle=issued.handle, lease_id=lease.lease_id,
             tool_name="file.read", args={}, context=ctx, tenant_id="t1",
+            security_context_digest="c" * 64,
         ))
         assert r.success is False
         assert "revoked" in r.error.lower()
@@ -327,16 +338,24 @@ class TestSecurityInvariants:
         gi, lm, ej, gw = _build_stack(db_session, tool)
         issued = gi.issue(
             tenant_id="t1", step_run_id="s1", tool_name="file.read",
-            bound_args_hash="a" * 64, risk_level="low",
-            resource_scope={}, security_context_digest="b" * 64,
+            bound_args_hash=compute_args_hash({}), risk_level="low",
+            resource_scope={"_tool_name": "file.read"},
+            security_context_digest="c" * 64,
         )
         lease = lm.acquire(tenant_id="t1", worker_id="w1", step_run_id="s1")
         ctx = ExecutionContext(task_id="t1", step_id="s1")
         r = asyncio.run(gw.invoke(
             handle=issued.handle, lease_id=lease.lease_id,
             tool_name="file.read", args={}, context=ctx, tenant_id="t1",
+            security_context_digest="c" * 64,
         ))
         assert r.receipt_status == ReceiptStatusDB.FAILED
+        from packages.db.repositories.receipt_repo import ReceiptRepository
+        receipt = ReceiptRepository.get_by_effect(
+            db_session, tenant_id="t1", effect_id=r.effect_id,
+        )
+        # Failed by the TOOL, not by grant binding (A′8 review W3).
+        assert receipt.error_code == "TOOL_ERROR"
         assert ej.get_effect(r.effect_id).status == EffectStatusDB.FAILED
 
         # UNKNOWN_OUTCOME tested in test_unknown_outcome_non_idempotent_enters_reconciliation
@@ -369,8 +388,10 @@ class TestSecurityInvariants:
 
         issued = gi.issue(
             tenant_id="t1", step_run_id="s1", tool_name="file.delete",
-            bound_args_hash="a" * 64, risk_level="high",
-            resource_scope={}, security_context_digest="sc" * 32,
+            bound_args_hash=compute_args_hash({"path": "/data/file.txt"}),
+            risk_level="high",
+            resource_scope={"_tool_name": "file.delete"},
+            security_context_digest="c" * 64,
             approval_resolution_id=resolution.resolution_id,
         )
         lease = lm.acquire(tenant_id="t1", worker_id="w1", step_run_id="s1")
@@ -379,7 +400,9 @@ class TestSecurityInvariants:
             handle=issued.handle, lease_id=lease.lease_id,
             tool_name="file.delete", args={"path": "/data/file.txt"},
             context=ctx, tenant_id="t1",
+            security_context_digest="c" * 64,
             effect_class=EffectClassDB.NON_RETRYABLE,
+            resolution_id=resolution.resolution_id,
         ))
 
         # Effect is UNKNOWN_OUTCOME

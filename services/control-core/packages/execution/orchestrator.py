@@ -321,7 +321,7 @@ class ExecutionOrchestrator:
                 tool_name=tool_name,
                 bound_args_hash=args_hash,
                 risk_level=req.risk_level,
-                resource_scope={"workspace_id": tenant_id},
+                resource_scope={"workspace_id": tenant_id, "_tool_name": tool_name},
                 security_context_digest=security_digest,
                 approval_resolution_id=req.resolution_id,
             )
@@ -358,6 +358,8 @@ class ExecutionOrchestrator:
                 effect_class=effect_class,
                 tenant_id=tenant_id,
                 security_context_digest=security_digest,
+                risk_level=req.risk_level,
+                resolution_id=req.resolution_id,
             )
             if result.success:
                 return StepExecutionResult(
@@ -437,7 +439,7 @@ class ExecutionOrchestrator:
             tool_name=tool_name,
             bound_args_hash=args_hash,
             risk_level=policy_result.risk_level,
-            resource_scope={"workspace_id": tenant_id},
+            resource_scope={"workspace_id": tenant_id, "_tool_name": tool_name},
             security_context_digest=security_digest,
         )
 
@@ -472,6 +474,8 @@ class ExecutionOrchestrator:
                 effect_class=effect_class,
                 tenant_id=tenant_id,
                 security_context_digest=security_digest,
+                risk_level=policy_result.risk_level,
+                resolution_id=None,
             )
         except Exception as e:
             logger.exception("ToolGateway invocation failed: %s", e)
@@ -556,7 +560,7 @@ class ExecutionOrchestrator:
             tool_name=tool_name,
             bound_args_hash=args_hash,
             risk_level=policy_result.risk_level,
-            resource_scope={"workspace_id": tenant_id},
+            resource_scope={"workspace_id": tenant_id, "_tool_name": tool_name},
             security_context_digest=security_digest,
         )
 
@@ -594,6 +598,8 @@ class ExecutionOrchestrator:
                 effect_class=effect_class,
                 tenant_id=tenant_id,
                 security_context_digest=security_digest,
+                risk_level=policy_result.risk_level,
+                resolution_id=None,
             ))
         except Exception as e:
             logger.exception("ToolGateway invocation failed: %s", e)
@@ -710,7 +716,7 @@ class ExecutionOrchestrator:
                 tenant_id=tenant_id, step_run_id=step_id,
                 tool_name=tool_name, bound_args_hash=args_hash,
                 risk_level=req.risk_level,
-                resource_scope={"workspace_id": tenant_id},
+                resource_scope={"workspace_id": tenant_id, "_tool_name": tool_name},
                 security_context_digest=security_digest,
                 approval_resolution_id=req.resolution_id,
             )
@@ -742,6 +748,8 @@ class ExecutionOrchestrator:
                 tool_name=tool_name, args=args, context=ctx,
                 effect_class=effect_class, tenant_id=tenant_id,
                 security_context_digest=security_digest,
+                risk_level=req.risk_level,
+                resolution_id=req.resolution_id,
             ))
 
             if result.success:
