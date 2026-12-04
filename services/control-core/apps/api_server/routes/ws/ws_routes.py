@@ -345,6 +345,7 @@ async def _handle_chat_message(
     await run_async(
         ConversationRepository.add_message,
         conv.id, "assistant", response.reply,
+        thinking=response.thinking,
     )
 
     await websocket.send_text(json.dumps({

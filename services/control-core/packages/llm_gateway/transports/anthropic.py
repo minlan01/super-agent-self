@@ -63,9 +63,11 @@ class AnthropicTransport(ProviderTransport):
             if msg.cache_control:
                 content[0]["cache_control"] = msg.cache_control
 
-            # Add thinking content if present (for multi-turn with thinking)
-            if msg.thinking:
-                content.insert(0, {"type": "thinking", "thinking": msg.thinking})
+            # msg.thinking is deliberately dropped. LLMMessage carries no
+            # signature, and the Messages API rejects an unsigned thinking
+            # block with HTTP 400 -- e.g. DeepSeek reasoning_content relayed
+            # through a failover chain. Only Claude's own signed blocks may
+            # go back, and those never travel on LLMMessage.thinking.
 
             converted.append({"role": msg.role, "content": content})
 

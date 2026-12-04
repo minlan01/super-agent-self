@@ -74,6 +74,11 @@ _BASE_URL_API_MODE_HINTS: dict[str, str] = {
 }
 
 
+def provider_type_name(provider: BaseLLMProvider) -> str:
+    """Derive a provider's type from its class name (``DeepSeekProvider`` -> ``deepseek``)."""
+    return type(provider).__name__.replace("Provider", "").lower()
+
+
 def resolve_transport(
     api_mode: str | None = None,
     provider_type: str | None = None,
@@ -258,7 +263,7 @@ class ProviderRouter:
             return await self.generate_with_failover(messages, chain=chain, **kwargs)
         p = self.get_provider(provider)
         provider_name = provider or self.default_provider
-        provider_type = type(p).__name__.replace("Provider", "").lower()
+        provider_type = provider_type_name(p)
         base_url = getattr(p, "base_url", None)
         transport = resolve_transport(
             api_mode=api_mode, provider_type=provider_type, base_url=base_url
@@ -299,7 +304,7 @@ class ProviderRouter:
             )
         p = self.get_provider(provider)
         provider_name = provider or self.default_provider
-        provider_type = type(p).__name__.replace("Provider", "").lower()
+        provider_type = provider_type_name(p)
         base_url = getattr(p, "base_url", None)
         transport = resolve_transport(
             api_mode=api_mode, provider_type=provider_type, base_url=base_url

@@ -442,6 +442,9 @@ class ConversationMessage(_TimestampMixin, Base):
     )
     role: Mapped[str] = mapped_column(String(20), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    # DeepSeek chain-of-thought of an assistant turn. Sent back only to
+    # DeepSeek providers and never exposed to clients.
+    thinking: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     conversation: Mapped["Conversation"] = relationship(back_populates="messages")
 

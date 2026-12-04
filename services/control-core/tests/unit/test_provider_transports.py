@@ -252,20 +252,47 @@ class TestAnthropicProviderRuntime:
         response = await provider.generate(messages)
         body = captured["body"]
         assert body["system"] == "be brief"
+        # Request side: unsigned thinking is dropped (see the guard test below).
+        # "preserves_blocks" is the response side, asserted next.
         assert body["messages"] == [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "thinking", "thinking": "pondering"},
-                    {"type": "text", "text": "hi"},
-                ],
-            }
+            {"role": "user", "content": [{"type": "text", "text": "hi"}]}
         ]
         assert response.content == "pong"
         assert response.thinking_content == "pondering"
         assert response.provider == "anthropic"
         # Cached tokens are not part of the canonical usage mapping.
         assert response.usage == {"prompt_tokens": 11, "completion_tokens": 3}
+
+    async def test_generate_drops_thinking_from_history(self, monkeypatch):
+        """History carrying DeepSeek reasoning_content must not reach Claude as
+        a thinking block: LLMMessage has no signature, so the block would be
+        unsigned and the Messages API answers 400."""
+        captured = {}
+        provider = AnthropicProvider({"name": "anthropic-test"})
+
+        async def fake_request(body):
+            captured["body"] = body
+            return ANTHROPIC_RAW
+
+        monkeypatch.setattr(provider, "_request", fake_request)
+        messages = [
+            LLMMessage(role="user", content="q1"),
+            LLMMessage(role="assistant", content="a1", thinking="deepseek cot"),
+            LLMMessage(role="user", content="q2"),
+        ]
+        await provider.generate(messages)
+
+        sent = captured["body"]["messages"]
+        assert [m["role"] for m in sent] == ["user", "assistant", "user"]
+        assert [m["content"] for m in sent] == [
+            [{"type": "text", "text": "q1"}],
+            [{"type": "text", "text": "a1"}],
+            [{"type": "text", "text": "q2"}],
+        ]
+        thinking_blocks = [
+            block for m in sent for block in m["content"] if block["type"] == "thinking"
+        ]
+        assert thinking_blocks == []
 
     async def test_generate_missing_content_returns_empty_text(self, monkeypatch):
         provider = AnthropicProvider({"name": "anthropic-test"})

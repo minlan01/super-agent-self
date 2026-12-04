@@ -79,12 +79,14 @@ class ConversationRepository:
         conversation_id: str,
         role: str,
         content: str,
+        thinking: str | None = None,
     ) -> ConversationMessage:
         msg = ConversationMessage(
             id=_uuid(),
             conversation_id=conversation_id,
             role=role,
             content=content,
+            thinking=thinking or None,
         )
         db.add(msg)
         db.flush()

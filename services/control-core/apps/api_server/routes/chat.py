@@ -50,6 +50,9 @@ class ChatResponse(BaseModel):
     task_id: str | None = None
     action: str = "none"  # none | task_created | reminder_created | preference_saved
     conversation_id: str | None = None
+    # Internal: DeepSeek chain-of-thought, persisted with the assistant turn.
+    # exclude=True keeps it out of every API payload (never shown to clients).
+    thinking: str | None = Field(default=None, exclude=True)
 
 
 # ── LLM Intent Classification ─────────────────────────────────────────────
@@ -199,11 +202,17 @@ async def chat_stream(body: ChatRequest, db: Session = Depends(get_db), current_
                 # Get provider and stream real tokens
                 provider_name = body.provider or "deepseek"
                 full_reply = ""
+                # DeepSeek reasoning rides the final chunk; only DeepSeek
+                # thinking is persisted (same provider check as _llm_chat_reply).
+                thinking: str | None = None
+                is_deepseek = _uses_deepseek(provider_router, provider_name)
                 try:
                     async for chunk in provider_router.stream(messages, provider=provider_name):
                         if chunk.delta:
                             full_reply += chunk.delta
                             yield f"data: {json.dumps({'type': 'llm.token', 'data': {'token': chunk.delta}}, ensure_ascii=False)}\n\n"
+                        if chunk.finished and is_deepseek and chunk.thinking:
+                            thinking = chunk.thinking
                 except Exception as stream_err:
                     logger.warning("Streaming failed, falling back to non-streaming: %s", stream_err)
                     from packages.kernel.event_bus import emit_stream_error
@@ -214,6 +223,10 @@ async def chat_stream(body: ChatRequest, db: Session = Depends(get_db), current_
                     response = await provider_router.generate(messages, provider=provider_name)
                     full_reply = response.content.strip()
                     usage = getattr(response, "usage", None) or None
+                    # Same gate as the stream loop above: this reply is the one
+                    # persisted, so its thinking replaces whatever the stream had.
+                    if is_deepseek:
+                        thinking = response.thinking_content or None
                     yield f"data: {json.dumps({'type': 'llm.token', 'data': {'token': full_reply}}, ensure_ascii=False)}\n\n"
                 reply = full_reply.strip()
 
@@ -249,7 +262,10 @@ async def chat_stream(body: ChatRequest, db: Session = Depends(get_db), current_
                         user_id=body.user_id, edition=body.edition,
                     )
                     await run_async(ConversationRepository.add_message, conv.id, "user", body.message)
-                    await run_async(ConversationRepository.add_message, conv.id, "assistant", reply)
+                    await run_async(
+                        ConversationRepository.add_message,
+                        conv.id, "assistant", reply, thinking=thinking,
+                    )
                 except Exception:
                     pass
 
@@ -409,6 +425,7 @@ async def chat(body: ChatRequest, db: Session = Depends(get_db), current_user: U
     await run_async(
         ConversationRepository.add_message,
         conv.id, "assistant", response.reply,
+        thinking=response.thinking,
     )
 
     response.conversation_id = conv.id
@@ -536,6 +553,10 @@ async def _handle_info(body: ChatRequest, db: Session) -> ChatResponse:
         )
         for m in msgs:
             history.append({"role": m.role, "content": m.content})
+            # Only turns that carry thinking get the key; _llm_chat_reply
+            # decides per provider whether it goes back out.
+            if m.thinking:
+                history[-1]["thinking"] = m.thinking
 
     # Inject layered memory context — USER.md is the source of truth for preferences
     mem = _get_layered_memory()
@@ -574,7 +595,7 @@ async def _handle_info(body: ChatRequest, db: Session) -> ChatResponse:
         )
 
     try:
-        reply = await _llm_chat_reply(
+        reply, thinking = await _llm_chat_reply(
             body.message + _ui_context_line(body) + _recent_references(history),
             history,
             full_context + system_extra,
@@ -583,6 +604,7 @@ async def _handle_info(body: ChatRequest, db: Session) -> ChatResponse:
     except Exception as exc:
         logger.warning("LLM chat reply failed: %s", exc)
         reply = _fallback_chat_reply(body.message)
+        thinking = None
 
     # Record interaction for memory learning (also writes to USER.md for preferences)
     if mem:
@@ -591,7 +613,7 @@ async def _handle_info(body: ChatRequest, db: Session) -> ChatResponse:
         except Exception as e:
             logger.debug("Memory recording failed (non-critical): %s", e)
 
-    return ChatResponse(reply=reply)
+    return ChatResponse(reply=reply, thinking=thinking)
 
 
 _skill_loader_instance = None
@@ -656,17 +678,64 @@ CHAT_SYSTEM_PROMPT = """你是一个友好、专业的个人智能助手。你�
 请直接回答用户的问题，保持简洁有用。如果涉及需要执行的操作（如创建任务、设置提醒），建议用户明确说明。"""
 
 
+# Failover chain _llm_chat_reply uses when the request names no provider. The
+# thinking gate (_uses_deepseek) judges this same chain, so it is spelled once.
+_CHAT_CHAIN = "default"
+
+
+def _uses_deepseek(provider_router: Any, provider_name: str | None) -> bool:
+    """True when the request only reaches openai_compatible providers.
+
+    "DeepSeek" here is the openai_compatible provider *class*: every
+    ``type: openai_compatible`` entry is instantiated as a ``DeepSeekProvider``
+    and the transport only sends ``reasoning_content`` to that class (the
+    same class-name derivation ``provider_router.generate()`` uses, B5).
+    This gate decides whether stored thinking goes back out with the history
+    and whether the reply's thinking is saved.
+
+    * *provider_name* given: that configured provider must be a
+      ``DeepSeekProvider`` (an unconfigured name never counts).
+    * No provider named: the request goes down the ``_CHAT_CHAIN`` failover
+      chain, so every chain member present in ``provider_router.providers``
+      must be a ``DeepSeekProvider``. Members without a configured provider
+      are ignored (failover skips them too); an empty or missing chain never
+      counts.
+    anthropic / ollama / gemini / mock anywhere on the route means thinking
+    is neither sent nor stored.
+    """
+    from packages.llm_gateway.provider_router import provider_type_name
+
+    providers: dict[str, Any] = getattr(provider_router, "providers", {})
+    if provider_name:
+        provider = providers.get(provider_name)
+        return provider is not None and provider_type_name(provider) == "deepseek"
+
+    chain = getattr(provider_router, "failover_chains", {}).get(_CHAT_CHAIN) or []
+    configured = [providers[name] for name in chain if name in providers]
+    if not configured:
+        return False
+    return all(provider_type_name(provider) == "deepseek" for provider in configured)
+
+
 async def _llm_chat_reply(
     message: str,
     history: list[dict[str, str]],
     memory_context: str = "",
     provider_override: str | None = None,
-) -> str:
-    """Call the LLM to generate a conversational reply with memory context."""
+) -> tuple[str, str | None]:
+    """Call the LLM to generate a conversational reply with memory context.
+
+    Returns ``(reply, thinking)``.  *thinking* is the provider's
+    chain-of-thought; it is only sent with the history and only returned
+    when the whole route is openai_compatible (DeepSeek) providers -- see
+    ``_uses_deepseek``.  With no provider named that is the ``_CHAT_CHAIN``
+    failover chain, every configured member of it.
+    """
     from apps.api_server.dependencies import get_provider_router
     from packages.llm_gateway.base import LLMMessage
 
     provider_router = get_provider_router()
+    is_deepseek = _uses_deepseek(provider_router, provider_override)
 
     # Build system prompt with memory injection
     system_prompt = CHAT_SYSTEM_PROMPT
@@ -676,7 +745,11 @@ async def _llm_chat_reply(
     messages = [LLMMessage(role="system", content=system_prompt)]
     for h in history:
         messages.append(
-            LLMMessage(role=h["role"], content=h["content"], thinking=h.get("thinking"))
+            LLMMessage(
+                role=h["role"],
+                content=h["content"],
+                thinking=h.get("thinking") if is_deepseek else None,
+            )
         )
     messages.append(LLMMessage(role="user", content=message))
 
@@ -686,8 +759,12 @@ async def _llm_chat_reply(
             messages, provider=provider_override
         )
     else:
-        response = await provider_router.generate(messages, chain="default")
-    return response.content.strip()
+        response = await provider_router.generate(messages, chain=_CHAT_CHAIN)
+
+    thinking = None
+    if is_deepseek:
+        thinking = response.thinking_content or None
+    return response.content.strip(), thinking
 
 
 def _fallback_chat_reply(message: str) -> str:
