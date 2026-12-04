@@ -151,10 +151,16 @@ def list_slots() -> list[dict[str, Any]]:
     return data
 
 
-def save_slot(slot: dict[str, Any]) -> dict[str, Any]:
+def save_slot(slot: dict[str, Any], *, trusted_allow_local: bool = False) -> dict[str, Any]:
+    # Limits live next to ApiSlotRequest; imported here (lazily, like the
+    # other imports in this module) so there is one number per field.
+    from apps.api_server.routes.system_config import SLOT_FIELD_LIMITS
     from packages.security import secret_store
 
-    allow_local = bool(slot.get("allow_local", False))
+    # allow_local only takes effect for a caller that speaks for the user
+    # (the explicit POST /api-slots). Model-influenced callers (the generate
+    # endpoint) must not be able to opt a slot out of the SSRF gate.
+    allow_local = bool(slot.get("allow_local", False)) and trusted_allow_local
     base_url = str(slot["base_url"]).rstrip("/")
     if not allow_local:
         # P2 (batch 19): SSRF gate at registration — an LLM-extracted or
@@ -169,13 +175,14 @@ def save_slot(slot: dict[str, Any]) -> dict[str, Any]:
                 "显式放行。"
             )
     slots = [s for s in list_slots() if s.get("name") != slot["name"]]
+    lim = SLOT_FIELD_LIMITS
     safe = {
-        "name": str(slot["name"])[:50],
+        "name": str(slot["name"])[: lim["name"]],
         "base_url": base_url,
-        "auth_header": str(slot.get("auth_header") or "Authorization")[:60],
+        "auth_header": str(slot.get("auth_header") or "Authorization")[: lim["auth_header"]],
         "api_key": "",  # never on disk — goes to the credential manager
-        "auth_scheme": str(slot.get("auth_scheme") or "Bearer ")[:20],
-        "description": str(slot.get("description") or "")[:300],
+        "auth_scheme": str(slot.get("auth_scheme") or "Bearer ")[: lim["auth_scheme"]],
+        "description": str(slot.get("description") or "")[: lim["description"]],
         "allow_local": allow_local,
     }
     key = str(slot.get("api_key") or "")

@@ -15,7 +15,7 @@ import os
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -212,16 +212,55 @@ async def heartbeat_action(body: HeartbeatRequest):
 
 # ── API capability slots (D6) ────────────────────────────────────────
 
+# Length limits of a slot's fields — the single source for ApiSlotRequest,
+# save_slot and the generate endpoint (tests pin the three together).
+SLOT_FIELD_LIMITS: dict[str, int] = {
+    "name": 50,
+    "base_url": 500,
+    "auth_header": 60,
+    "auth_scheme": 20,
+    "api_key": 500,
+    "description": 300,
+}
+# How many names (x, x_2, x_3 ...) the generate endpoint tries before giving
+# up: every one of them may already belong to a slot the user registered.
+SLOT_NAME_ATTEMPTS = 20
+
 
 class ApiSlotRequest(BaseModel):
-    name: str = Field(..., min_length=1, max_length=50)
-    base_url: str = Field(..., max_length=500)
-    auth_header: str | None = Field(None, max_length=60)
-    auth_scheme: str | None = Field(None, max_length=20)
-    api_key: str | None = Field(None, max_length=500)
-    description: str | None = Field(None, max_length=300)
+    name: str = Field(..., min_length=1, max_length=SLOT_FIELD_LIMITS["name"])
+    base_url: str = Field(..., max_length=SLOT_FIELD_LIMITS["base_url"])
+    auth_header: str | None = Field(None, max_length=SLOT_FIELD_LIMITS["auth_header"])
+    auth_scheme: str | None = Field(None, max_length=SLOT_FIELD_LIMITS["auth_scheme"])
+    api_key: str | None = Field(None, max_length=SLOT_FIELD_LIMITS["api_key"])
+    description: str | None = Field(None, max_length=SLOT_FIELD_LIMITS["description"])
+
+
     # P2 (batch 19): explicit opt-in for loopback/private base_urls (SSRF gate)
     allow_local: bool = False
+
+
+# What an LLM proposal may contribute to a slot (api-slots/generate). api_key
+# and allow_local are deliberately absent — see api_slots_generate.
+_SLOT_PROPOSAL_FIELDS = ("name", "base_url", "auth_header", "auth_scheme", "description")
+
+
+def _unused_slot_name(name: str, taken: set[str]) -> str:
+    """``name`` if free, else ``name_2``, ``name_3`` … — the first one not in
+    ``taken``.
+
+    A generated slot must never land on an existing name: save_slot replaces
+    the slot of that name, so the old entry's key (stored under
+    ``apislot:<name>``) would silently be sent to the model-chosen base_url.
+    Every candidate stays within the name limit.
+    """
+    for attempt in range(1, SLOT_NAME_ATTEMPTS + 1):
+        # attempt 1 → "x", attempt 2 → "x_2", … attempt 20 → "x_20"
+        suffix = "" if attempt == 1 else f"_{attempt}"
+        candidate = name[: SLOT_FIELD_LIMITS["name"] - len(suffix)] + suffix
+        if candidate not in taken:
+            return candidate
+    raise ValueError(f"no free slot name within {SLOT_NAME_ATTEMPTS} attempts for '{name}'")
 
 
 @router.get("/api-slots")
@@ -239,7 +278,9 @@ async def api_slots_create(body: ApiSlotRequest):
     from packages.executor.tools.capability_tools import save_slot
 
     try:
-        slot = save_slot(body.model_dump())
+        # The user's own registration — the only path allowed to opt a slot
+        # out of the SSRF gate with allow_local.
+        slot = save_slot(body.model_dump(), trusted_allow_local=True)
     except ValueError as e:  # P2: SSRF gate at registration
         raise HTTPException(status_code=400, detail=str(e))
     return {"success": True, "data": {k: v for k, v in slot.items() if k != "api_key"}}
@@ -263,7 +304,9 @@ class ApiSlotGenerateRequest(BaseModel):
 async def api_slots_generate(body: ApiSlotGenerateRequest):
     """F2-5: LLM parses an API doc into a slot proposal (optionally saves).
 
-    The key is NOT extracted — the user fills it separately."""
+    The key is NOT extracted — the user fills it separately. allow_local is
+    never taken from the proposal either: a generated slot can only opt out
+    of the SSRF gate through the explicit POST /api-slots."""
     from packages.executor.tools.capability_tools import list_slots, save_slot
 
     try:
@@ -295,20 +338,52 @@ async def api_slots_generate(body: ApiSlotGenerateRequest):
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"LLM extraction failed: {exc}")
 
-    if not str(proposal.get("base_url", "")).startswith("http"):
-        raise HTTPException(status_code=400, detail=f"invalid proposal: {proposal}")
-    proposal["name"] = str(proposal.get("name", ""))[:50]
-    existing = {s["name"] for s in list_slots()}
-    if proposal["name"] in existing:
-        proposal["name"] = proposal["name"][:44] + "_2"
+    if not isinstance(proposal, dict):
+        raise HTTPException(
+            status_code=400,
+            detail=f"invalid proposal: expected a JSON object, got {type(proposal).__name__}",
+        )
+    dropped = [key for key in ("allow_local", "api_key") if key in proposal]
+    if dropped:
+        # Key names only — an api_key value may be a real secret.
+        logger.warning("api-slots/generate: ignoring %s from LLM proposal", ", ".join(dropped))
+
+    # The proposal is model output: only the documented fields are taken and
+    # allow_local keeps its False default. Only description is truncated to
+    # its limit (as before) — an over-long auth_header or name is refused,
+    # never silently cut into a broken header or a different identity.
+    proposal_fields = {key: proposal.get(key) for key in _SLOT_PROPOSAL_FIELDS}
+    # isinstance, not `is not None`: a non-string description (123, {}, true)
+    # is not sliced here — ApiSlotRequest refuses it with a 400.
+    if isinstance(proposal_fields["description"], str):
+        proposal_fields["description"] = proposal_fields["description"][
+            : SLOT_FIELD_LIMITS["description"]
+        ]
+    try:
+        slot_body = ApiSlotRequest.model_validate(proposal_fields)
+    except ValidationError as exc:
+        problems = "; ".join(
+            f"{'.'.join(str(loc) for loc in err['loc'])}: {err['msg']}" for err in exc.errors()
+        )
+        raise HTTPException(status_code=400, detail=f"invalid proposal: {problems}") from exc
+    slot_data = slot_body.model_dump()
+    if not slot_data["base_url"].startswith("http"):
+        raise HTTPException(
+            status_code=400, detail="invalid proposal: base_url must start with http"
+        )
+    try:
+        slot_data["name"] = _unused_slot_name(slot_data["name"], {s["name"] for s in list_slots()})
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     saved = None
     if body.save:
         try:
-            saved = save_slot(proposal)
+            saved = save_slot(slot_data)
         except ValueError as e:  # P2: SSRF gate at registration
             raise HTTPException(status_code=400, detail=str(e))
-    return {"success": True, "data": {"proposal": proposal, "saved": saved}}
+    proposal_out = {k: v for k, v in slot_data.items() if k not in ("api_key", "allow_local")}
+    return {"success": True, "data": {"proposal": proposal_out, "saved": saved}}
 
 
 # ── Rollouts (D3: task event archive) ────────────────────────────────

@@ -72,19 +72,22 @@ from packages.executor.tools.capability_tools import (
     save_slot,
 )
 
-# registration gate: internal base_url without opt-in → rejected
+# registration gate: internal base_url without opt-in → rejected (trusted_allow_local
+# marks the call as the user's own registration; it does not bypass the gate)
 try:
-    save_slot({"name": "b19bad", "base_url": "http://192.168.1.5"})
+    save_slot({"name": "b19bad", "base_url": "http://192.168.1.5"}, trusted_allow_local=True)
     raise SystemExit("FAIL: internal base_url accepted without allow_local")
 except ValueError as e:
     assert "allow_local" in str(e), e
 
-# with explicit opt-in → saved and flagged
-s = save_slot({"name": "b19local", "base_url": "http://127.0.0.1:1", "allow_local": True})
+# with explicit opt-in → saved and flagged (trusted_allow_local: this call
+# stands in for the user's own POST /api-slots, not for model output)
+s = save_slot({"name": "b19local", "base_url": "http://127.0.0.1:1", "allow_local": True},
+              trusted_allow_local=True)
 assert s["allow_local"] is True and s["api_key"] == ""
 
 # public https → fine without opt-in (no DNS needed at save time)
-s = save_slot({"name": "b19pub", "base_url": "https://api.example.com"})
+s = save_slot({"name": "b19pub", "base_url": "https://api.example.com"}, trusted_allow_local=True)
 assert "allow_local" in s and s["allow_local"] is False
 print("P2 registration gate OK (internal rejected / opt-in flagged / public accepted)")
 
