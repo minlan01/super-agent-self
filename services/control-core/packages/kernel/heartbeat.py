@@ -6,13 +6,13 @@ anti-harassment contract as a first-class citizen:
 - A background thread wakes on a configurable interval and runs a
   DETERMINISTIC check (no LLM cost by default): aging pending approvals,
   failed cron jobs, stalled in-progress todos.
-- Findings become a system notification — but at most once per
-  ``min_notify_gap`` minutes (silent otherwise).
-- OpenClaw-style silent token: "nothing to say" costs nothing and
-  notifies nobody.
-
-LLM-driven heartbeat turns (agent self-direction) are a future flag;
-v1 keeps the pulse free.
+- A′9 delivery contract: findings are PRIVATE by default.  Only in
+  ``llm_mode`` may the LLM turn them into a notification, and only if it
+  decides they are worth interrupting the user for (empty text ==
+  silence, no deterministic fallback).  Only findings not surfaced
+  before reach the LLM, and three consecutive LLM outbounds without any
+  user action mute further outbound until ``note_user_activity()``
+  fires (the daily brief card keeps flowing).
 """
 
 from __future__ import annotations
@@ -29,7 +29,14 @@ logger = logging.getLogger(__name__)
 DEFAULT_INTERVAL_MIN = 30
 MIN_NOTIFY_GAP_MIN = 60
 
-_STATE_KEYS = ("enabled", "interval_min", "last_notify_ts")
+_STATE_KEYS = (
+    "enabled",
+    "interval_min",
+    "last_notify_ts",
+    "last_user_ts",
+    "unanswered_streak",
+    "last_findings_ids",
+)
 
 
 def _state_path() -> Path:
@@ -44,6 +51,11 @@ def _state_path() -> Path:
 class HeartbeatService:
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        # A′9-fix (W3): guards a whole beat — the heartbeat thread and a
+        # concurrent force beat (system_config route) must not interleave
+        # on _state; acquired non-blocking, a re-entrant call is told
+        # "beat already in progress" instead of double-sending.
+        self._beat_lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._state: dict[str, Any] = self._load()
@@ -61,6 +73,11 @@ class HeartbeatService:
                 "llm_mode": bool(data.get("llm_mode", False)),
                 "tick_ttl": int(data.get("tick_ttl", 0)),  # self-adjusted interval, decrements each beat
                 "base_interval_min": int(data.get("base_interval_min", DEFAULT_INTERVAL_MIN)),
+                # A′9 contract: user activity, unanswered-LLM-outbound streak,
+                # and which findings were already surfaced (dedup key set).
+                "last_user_ts": float(data.get("last_user_ts", 0)),
+                "unanswered_streak": int(data.get("unanswered_streak", 0)),
+                "last_findings_ids": list(data.get("last_findings_ids", [])),
             }
         except Exception:
             # A corrupt state file (bad JSON *or* wrong value types) must
@@ -73,6 +90,9 @@ class HeartbeatService:
                 "llm_mode": False,
                 "tick_ttl": 0,
                 "base_interval_min": DEFAULT_INTERVAL_MIN,
+                "last_user_ts": 0,
+                "unanswered_streak": 0,
+                "last_findings_ids": [],
             }
 
     def _save(self) -> None:
@@ -89,6 +109,15 @@ class HeartbeatService:
                 **self._state,
                 "running": self._thread is not None and self._thread.is_alive(),
             }
+
+    def note_user_activity(self) -> None:
+        """A′9: record a user action (chat message, notification read,
+        approval vote, telegram reply) — resets the unanswered-LLM-outbound
+        streak so the heartbeat may speak again."""
+        with self._lock:
+            self._state["last_user_ts"] = time.time()
+            self._state["unanswered_streak"] = 0
+            self._save()
 
     def configure(
         self,
@@ -161,9 +190,11 @@ class HeartbeatService:
             facts = "\n".join(f"- {f}" for f in findings) or "- (nothing pending)"
             sys_prompt = (
                 "You are a personal assistant's heartbeat. Compose a short "
-                "(<=80 chars) friendly Chinese notification from the facts. "
-                "Then optionally output a JSON line to set your next check "
-                "interval (60-86400s, 0=default). "
+                "(<=80 chars) Chinese message to the user only if something "
+                "here is worth interrupting them for (a task that is stuck, "
+                "failed, or needs their decision). If nothing is worth "
+                "saying, output exactly "
+                '{"tick": N} with no text (or just an empty line). '
                 'Output format: <text>{"tick": N}'
             )
 
@@ -208,7 +239,7 @@ class HeartbeatService:
                 text = text[: m.start()].strip()
             return (text[:200] or None), tick
         except Exception:
-            logger.debug("LLM heartbeat failed, falling back deterministic", exc_info=True)
+            logger.debug("LLM heartbeat returned no text; staying silent", exc_info=True)
             return None, 0
 
     # ── lifecycle ───────────────────────────────────────────────────
@@ -257,15 +288,19 @@ class HeartbeatService:
 
     # ── the beat ────────────────────────────────────────────────────
 
-    def _findings(self) -> list[str]:
-        """Deterministic idle checks — no LLM, no cost."""
-        out: list[str] = []
+    def _findings_with_ids(self) -> list[tuple[str, str]]:
+        """Deterministic idle checks — no LLM, no cost.  Returns
+        ``(task_id, line)`` pairs so the delivery contract can tell which
+        findings were already surfaced; entries without a natural task id
+        use their own line as the id (content-derived, stable while the
+        content is unchanged).  Detection logic and copy are unchanged."""
+        out: list[tuple[str, str]] = []
         try:
             from packages.cron.jobs import JobStore
 
             for job in JobStore().list_jobs():
                 if job.auto_disabled:
-                    out.append(f"定时任务「{job.name}」此前连续失败已自动停用，待你检查")
+                    out.append((job.id, f"定时任务「{job.name}」此前连续失败已自动停用，待你检查"))
                     break
         except Exception:
             pass
@@ -277,7 +312,8 @@ class HeartbeatService:
                 if i.get("status") == "in_progress"
             ]
             if active:
-                out.append(f"待办中有 {len(active)} 项进行中：{'；'.join(i['content'][:30] for i in active[:3])}")
+                line = f"待办中有 {len(active)} 项进行中：{'；'.join(i['content'][:30] for i in active[:3])}"
+                out.append((line, line))
         except Exception:
             pass
         # E6 recovery slice: tasks whose rollout log never reached a
@@ -286,10 +322,11 @@ class HeartbeatService:
             from packages.kernel.rollout import find_interrupted
 
             for info in find_interrupted()[:3]:
-                out.append(
+                out.append((
+                    info["task_id"],
                     f"任务 {info['task_id'][:8]}… 疑似中断（最后事件 {info['last_event']}，"
-                    f"{info['events']} 条记录未收尾）"
-                )
+                    f"{info['events']} 条记录未收尾）",
+                ))
         except Exception:
             pass
         # N1: stalled task detection (agent_tianshu 4-stage pattern)
@@ -313,64 +350,115 @@ class HeartbeatService:
                     break
                 picked.append(st)
             for st in picked:
+                # A′9-fix (W2): qualify the id with the stage
+                # (``task#stageN``) / loop marker (``task#loop``) so a
+                # stage upgrade on the same task is a *new* finding and
+                # gets re-surfaced.  Copy unchanged.
                 if st.get("loop"):
-                    out.append(
+                    out.append((
+                        f"{st['task_id']}#loop",
                         f"任务 {st['task_id'][:8]}… 疑似陷入循环"
-                        f"（最近 {LOOP_WINDOW} 步仅 {st['unique_actions']} 种动作）"
-                    )
+                        f"（最近 {LOOP_WINDOW} 步仅 {st['unique_actions']} 种动作）",
+                    ))
                 else:
                     stage_labels = {1: "即将重试", 2: "停滞告警", 3: "即将回滚", 4: "自动回滚"}
-                    out.append(
+                    out.append((
+                        f"{st['task_id']}#stage{st['stage']}",
                         f"任务 {st['task_id'][:8]}… {stage_labels.get(st['stage'], '?')}"
-                        f"（{st['elapsed_s']}s 无进展，阶段 {st['stage']}/4）"
-                    )
+                        f"（{st['elapsed_s']}s 无进展，阶段 {st['stage']}/4）",
+                    ))
         except Exception:
             pass
         return out
 
+    def _findings(self) -> list[str]:
+        """Lines-only view of :meth:`_findings_with_ids` (existing callers
+        and tests keep the original ``list[str]`` signature)."""
+        return [line for _, line in self._findings_with_ids()]
+
     def beat(self, *, force: bool = False) -> dict[str, Any]:
-        """One pulse. Returns what happened (for the API / tests)."""
-        # F3-4 daily briefing: once per day after 08:00 local time
-        brief = self._daily_brief()
+        """One pulse. Returns what happened (for the API / tests).
 
-        findings = self._findings()
-        if not findings and not brief:
-            return {"silent": True, "notified": False, "findings": []}
+        A′9 delivery contract: findings go out only via the LLM (llm_mode,
+        new findings only, LLM explicitly chose to speak); ``force``
+        bypasses the 60-min notify gap but never the unanswered-stop mute;
+        the daily brief card always flows, unaffected by gap or mute."""
+        # A′9-fix (W3): one beat at a time — the heartbeat thread and a
+        # concurrent force beat (system_config route) used to interleave
+        # on _state (double notify, streak jumping by 2).  A re-entrant
+        # call is refused instead of queueing a second send.
+        if not self._beat_lock.acquire(blocking=False):
+            return {"silent": True, "reason": "beat already in progress"}
+        try:
+            # F3-4 daily briefing: once per day after 08:00 local time
+            brief = self._daily_brief()
 
-        now = time.time()
-        messages: list[str] = []
-        if brief:
-            messages.append(brief)
-        if findings:
-            messages.append("\n".join(f"- {f}" for f in findings))
-        message = "\n\n".join(messages)
+            items = self._findings_with_ids()
 
-        # F1-5: LLM self-directed mode — model composes the text and may
-        # adjust the tick; TTL decays each beat back to the base interval.
-        tick_adjusted = 0
-        if self._state.get("llm_mode") and findings:
-            llm_text, tick = self._llm_directed_brief(findings)
-            if llm_text:
-                message = llm_text
-            if tick:
-                self.set_tick_interval(tick)
-                tick_adjusted = tick
-        self._tick_ttl_decay()
+            # A′9-fix (W3): snapshot state and decide under the lock; the
+            # LLM call, notify and brief card run OUTSIDE the lock (never
+            # hold a lock across a network call), then the outcome is
+            # written back under the lock.
+            with self._lock:
+                now = time.time()
+                ids = [tid for tid, _ in items]
+                seen = set(self._state.get("last_findings_ids", []) or [])
+                new_items = [(tid, line) for tid, line in items if tid not in seen]
 
-        gap_ok = now - self._state.get("last_notify_ts", 0) >= MIN_NOTIFY_GAP_MIN * 60
-        if not force and not gap_ok and not brief:
-            return {"silent": True, "notified": False, "findings": findings,
-                    "reason": "anti-harassment: notified recently"}
+                # Unanswered-stop: a user action after our last LLM outbound
+                # resets the streak (in-memory here; persisted once in the
+                # final save).
+                if self._state.get("last_user_ts", 0) > self._state.get("last_llm_notify_ts", 0):
+                    self._state["unanswered_streak"] = 0
+                muted = self._state.get("unanswered_streak", 0) >= 3
 
-        self._notify(message)
-        if brief:
-            self._emit_brief_card(brief)
-        with self._lock:
-            self._state["last_notify_ts"] = now
-            self._save()
-        return {"silent": False, "notified": True, "findings": findings,
+                # F1-5: LLM self-directed mode — model composes the text (or
+                # stays silent) and may adjust the tick; TTL decays each beat
+                # back to the base interval.  The 60-min anti-harassment gap
+                # paces LLM outbound only (the brief is exempt, as before).
+                gap_ok = force or now - self._state.get("last_notify_ts", 0) >= MIN_NOTIFY_GAP_MIN * 60
+                want_llm = bool(
+                    self._state.get("llm_mode") and new_items and not muted and gap_ok
+                )
+                new_lines = [line for _, line in new_items]
+
+            llm_text = None
+            tick_adjusted = 0
+            if want_llm:
+                llm_text, tick = self._llm_directed_brief(new_lines)
+                if tick:
+                    self.set_tick_interval(tick)
+                    tick_adjusted = tick
+            self._tick_ttl_decay()
+
+            send_llm = bool(llm_text)  # empty LLM text == silence; findings stay private otherwise
+            if send_llm:
+                self._notify(llm_text)
+            if brief:
+                self._emit_brief_card(brief)
+
+            with self._lock:
+                if send_llm:
+                    self._state["unanswered_streak"] = self._state.get("unanswered_streak", 0) + 1
+                    self._state["last_llm_notify_ts"] = now
+                if send_llm or brief:
+                    self._state["last_notify_ts"] = now
+                # Mark ALL current findings as surfaced whether or not they
+                # were sent — otherwise a mute window would dump every old
+                # finding at once the moment it lifts.
+                self._state["last_findings_ids"] = sorted(ids)
+                self._save()
+            return {
+                "silent": not send_llm and not brief,
+                "notified": send_llm,
+                "findings": [line for _, line in items],
                 **({"brief": brief} if brief else {}),
-                **({"tick_adjusted": tick_adjusted} if tick_adjusted else {})}
+                **({"tick_adjusted": tick_adjusted} if tick_adjusted else {}),
+                "muted": muted,
+                "new_findings": len(new_items),
+            }
+        finally:
+            self._beat_lock.release()
 
     def _daily_brief(self) -> str | None:
         """Once-per-day morning briefing (todos / disabled jobs / interrupted)."""

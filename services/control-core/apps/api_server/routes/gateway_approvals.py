@@ -223,6 +223,14 @@ def cast_vote(
     Voter identity is taken from the ActorScope (JWT-derived), NOT from the
     request body.  This prevents identity forgery (spec §2.3 G E-04).
     """
+    try:
+        from packages.kernel.heartbeat import get_heartbeat_service
+
+        get_heartbeat_service().note_user_activity()
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).debug("heartbeat activity hook failed", exc_info=True)
     svc = ApprovalService(db)
 
     # Self-approval is only permitted for personal-edition tasks, and only

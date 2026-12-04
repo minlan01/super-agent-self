@@ -124,6 +124,14 @@ def mark_as_read(
     db: Session = Depends(get_db),
 ):
     """Mark a single notification as read."""
+    try:
+        from packages.kernel.heartbeat import get_heartbeat_service
+
+        get_heartbeat_service().note_user_activity()
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).debug("heartbeat activity hook failed", exc_info=True)
     uid = current_user.id if current_user else "default"
     found = notification_service.mark_read(uid, notification_id, db=db)
     if not found:

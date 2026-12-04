@@ -152,6 +152,13 @@ async def chat_stream(body: ChatRequest, db: Session = Depends(get_db), current_
       task.created     — task was created (work mode)
       approval.needed  — task needs approval
     """
+    try:
+        from packages.kernel.heartbeat import get_heartbeat_service
+
+        get_heartbeat_service().note_user_activity()
+    except Exception:
+        logger.debug("heartbeat activity hook failed", exc_info=True)
+
     import asyncio
     import json
 
@@ -303,6 +310,13 @@ async def chat_stream(body: ChatRequest, db: Session = Depends(get_db), current_
 @router.post("", response_model=ChatResponse, dependencies=[Depends(require_permission("chat", "write"))])
 async def chat(body: ChatRequest, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """Conversational endpoint — LLM-powered intent detection and action routing."""
+    try:
+        from packages.kernel.heartbeat import get_heartbeat_service
+
+        get_heartbeat_service().note_user_activity()
+    except Exception:
+        logger.debug("heartbeat activity hook failed", exc_info=True)
+
     from packages.db.models import UserRole
     from packages.db.repositories.conversation_repo import ConversationRepository
 
