@@ -1197,3 +1197,35 @@ body {
 /* ── 工具/审批卡：身份色左缘 ────────────────────────────────────── */
 .tool-card { border-left: 3px solid var(--accent); }
 .approval-card { border-left: 3px solid var(--warning); }
+
+/* ── Shimmer 扫光工具类（仅工具类，尚未接入 DOM）────────────────── */
+/* 来源：OpenClaw Foundation ui/src/styles/base.css:1271-1289（MIT）*/
+@keyframes shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+/* 200% 宽的渐变扫光，首尾色相同保证循环无缝 */
+@keyframes text-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+
+/* 块面扫光：叠一层比背景略亮的高光横扫（--bg-hover）*/
+.shimmer {
+  position: relative;
+  overflow: hidden;
+}
+.shimmer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 200%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, var(--bg-hover), transparent);
+  animation: shimmer 1.6s linear infinite;
+}
+
+/* 文字流光：次级→主色渐变随 background-position 循环 */
+.text-shimmer {
+  background: linear-gradient(90deg, var(--text-secondary) 0%, var(--text-primary) 50%, var(--text-secondary) 100%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: text-shimmer 2s linear infinite;
+}

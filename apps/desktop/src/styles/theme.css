@@ -226,4 +226,12 @@
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+  /* shimmer 降级：动画静止 + 文字恢复实色（color: transparent 会随渐变停在任意帧）*/
+  .shimmer::after,
+  .text-shimmer { animation: none; }
+  .text-shimmer {
+    color: var(--text-primary);
+    -webkit-background-clip: unset;
+    background-clip: unset;
+  }
 }
