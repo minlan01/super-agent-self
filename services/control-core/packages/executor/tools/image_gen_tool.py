@@ -7,6 +7,7 @@ from pathlib import Path
 
 from packages.executor.tools._doc_utils import output_dir
 from packages.executor.tools.base import ExecutionContext, ToolBase, ToolResult
+from packages.security.safe_http import BlockedURLError, TooManyRedirectsError, get_guarded
 
 _ALLOWED_SIZES = frozenset({
     "768x768", "1024x1024", "768x1344", "864x1152",
@@ -92,8 +93,16 @@ class ImageGenTool(ToolBase):
             if not image_url.startswith("https://"):
                 return ToolResult(success=False, error="Invalid image URL protocol")
 
-            # Download the generated image
-            image_response = httpx.get(image_url, timeout=30, follow_redirects=True)
+            # Download the generated image. The URL comes from the upstream
+            # response body, so every hop (redirects included) goes through
+            # the SSRF guard instead of follow_redirects=True. Wrapped on its
+            # own so a failure down here is never reported as a CogView error.
+            try:
+                image_response = get_guarded(image_url, timeout=30)
+            except httpx.TimeoutException:
+                return ToolResult(success=False, error="Image download timeout (30 seconds)")
+            except httpx.ConnectError:
+                return ToolResult(success=False, error="Cannot connect to image host")
 
             if image_response.status_code != 200:
                 return ToolResult(success=False, error="Failed to download generated image")
@@ -115,6 +124,11 @@ class ImageGenTool(ToolBase):
                 },
             )
 
+        except (BlockedURLError, TooManyRedirectsError) as error:
+            return ToolResult(
+                success=False,
+                error="Image download blocked by SSRF guard: " + str(error),
+            )
         except httpx.TimeoutException:
             return ToolResult(success=False, error="CogView API timeout (60 seconds)")
         except httpx.ConnectError:
