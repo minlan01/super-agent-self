@@ -27,7 +27,7 @@ _GROUPS: list[tuple[str, tuple[str, ...]]] = [
     (r"文件|创建|写入|保存|桌面|导出|file|write|save|desktop|markdown|export",
      ("file", "export", "doc_gen", "checkpoint")),
     (r"搜索|查找|查一下|搜一下|search|find|google|look ?up",
-     ("web", "search", "tool_search")),
+     ("web", "search", "tool.search")),
     (r"网页|网站|链接|网址|抓取|爬|url|http|extract|scrape|browse",
      ("web", "browser", "extract")),
     (r"代码|运行|执行|脚本|命令|安装|编译|python|shell|terminal|exec|run|install|pip",
@@ -55,7 +55,7 @@ _GROUPS: list[tuple[str, tuple[str, ...]]] = [
 ]
 
 # Always injected (planning essentials), matched by substring.
-_CORE_PATTERNS: tuple[str, ...] = ("clarify", "todo", "notify", "file.read", "file.write")
+_CORE_PATTERNS: tuple[str, ...] = ("clarify", "todo", "notify", "file.read", "file.write", "tool.search")
 
 # Keep-alive window and fallback pad order.
 _ACTIONLOG_WINDOW = 10
