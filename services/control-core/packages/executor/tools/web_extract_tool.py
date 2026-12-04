@@ -8,15 +8,17 @@ from __future__ import annotations
 
 import re
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin
 
 import httpx
 
 from packages.executor.tools.base import ExecutionContext, ToolBase, ToolResult
+from packages.policy.ssrf_guard import validate_url
 from packages.policy.unified_registry import tool_registry
 
 MAX_CONTENT_CHARS = 8000
 REQUEST_TIMEOUT = 15
+MAX_REDIRECTS = 5
 
 # HTML tag stripping pattern
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -34,22 +36,6 @@ def _strip_html(html: str) -> str:
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r"\n\s*\n+", "\n\n", text)
     return text.strip()
-
-
-def _is_safe_url(url: str) -> tuple[bool, str]:
-    """Check URL safety (no internal addresses)."""
-    try:
-        parsed = urlparse(url)
-        if parsed.scheme not in ("http", "https"):
-            return False, f"Only http/https supported, got: {parsed.scheme}"
-        host = parsed.hostname or ""
-        if host in ("localhost", "127.0.0.1", "0.0.0.0", "::1"):
-            return False, "Internal addresses are not allowed"
-        if host.startswith("192.168.") or host.startswith("10.") or host.startswith("172.16."):
-            return False, "Private network addresses are not allowed"
-        return True, ""
-    except Exception as e:
-        return False, f"Invalid URL: {e}"
 
 
 @tool_registry.register(
@@ -93,18 +79,40 @@ class WebExtractTool(ToolBase):
         if not url.startswith(("http://", "https://")):
             url = "https://" + url
 
-        # Safety check
-        safe, reason = _is_safe_url(url)
+        # Safety check (W1: unified SSRF guard, DNS-resolving variant)
+        safe, reason = validate_url(url)
         if not safe:
             return ToolResult(success=False, error=f"URL blocked: {reason}")
 
         try:
+            # W1: follow redirects hop-by-hop so every Location target is
+            # re-checked by the guard before the next request is sent.
             async with httpx.AsyncClient(
                 timeout=REQUEST_TIMEOUT,
-                follow_redirects=True,
+                follow_redirects=False,
                 headers={"User-Agent": "Mozilla/5.0 (compatible; SuperSelfAgent/1.0)"},
             ) as client:
-                resp = await client.get(url)
+                current_url = url
+                for _ in range(MAX_REDIRECTS + 1):
+                    resp = await client.get(current_url)
+                    if resp.status_code in (301, 302, 303, 307, 308):
+                        location = resp.headers.get("location")
+                        if location:
+                            current_url = urljoin(current_url, location)
+                            safe, reason = validate_url(current_url)
+                            if not safe:
+                                return ToolResult(
+                                    success=False,
+                                    error=f"Redirect blocked by SSRF guard: {reason}",
+                                )
+                            continue
+                        break
+                    break
+                else:
+                    return ToolResult(
+                        success=False,
+                        error=f"Too many redirects (>{MAX_REDIRECTS}) fetching {url}",
+                    )
 
             if resp.status_code != 200:
                 return ToolResult(

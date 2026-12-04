@@ -13,7 +13,7 @@ import logging
 import time
 from typing import Any
 
-from packages.policy.ssrf_guard import validate_url_fast
+from packages.policy.ssrf_guard import validate_url
 from packages.policy.unified_registry import tool_registry
 
 from .base import ExecutionContext, ToolBase, ToolResult
@@ -40,8 +40,8 @@ _PLAYWRIGHT_NOT_INSTALLED = (
 
 
 def _is_url_safe(url: str) -> tuple[bool, str]:
-    """Check URL against SSRF protection policy."""
-    return validate_url_fast(url)
+    """Check URL against SSRF protection policy (DNS-resolving variant)."""
+    return validate_url(url)
 
 
 # ---------------------------------------------------------------------------

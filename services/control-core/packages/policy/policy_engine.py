@@ -9,6 +9,7 @@ import yaml
 
 from packages.policy import risk_rules
 from packages.policy.capability_token import TokenIssuer
+from packages.policy.ssrf_guard import validate_url_fast
 
 logger = structlog.get_logger()
 
@@ -123,11 +124,11 @@ class PolicyEngine:
         if not ok:
             return PolicyResult(allowed=False, reason=reason, risk_level=tool.risk_level)
 
-        # Check 6: Path/URL safety
-        if tool.category in ("file", "browser"):
-            safety_result = self._check_args_safety(tool_name, args, tool.category)
-            if safety_result is not None:
-                return safety_result
+        # Check 6: Path/URL safety (W1: URL guard runs for every category —
+        # any tool whose args carry a `url` goes through the SSRF guard)
+        safety_result = self._check_args_safety(tool_name, args, tool.category)
+        if safety_result is not None:
+            return safety_result
 
         # Determine if approval needed
         requires_approval = tool.risk_level in self.require_approval_risk_levels
@@ -179,9 +180,17 @@ class PolicyEngine:
 
     def _check_args_safety(self, tool_name: str, args: dict, category: str) -> PolicyResult | None:
         """Check path and URL safety in tool arguments."""
-        # URL checks for browser tools
-        if category == "browser" and "url" in args:
-            ok, reason = risk_rules.check_url_allowed(args["url"], self.forbidden_url_patterns)
+        # W1: unified SSRF guard — every category, any tool taking a `url`
+        # arg (fast variant, no DNS). The regex blacklist stays as an
+        # additional filter on top.
+        if "url" in args:
+            url = str(args["url"])
+            ok, reason = validate_url_fast(url)
+            if not ok:
+                # "URL" capitalised to match the reason-shape asserted by
+                # existing policy tests (tests/unit/test_policy.py).
+                return PolicyResult(allowed=False, reason=f"URL blocked by SSRF guard: {reason}")
+            ok, reason = risk_rules.check_url_allowed(url, self.forbidden_url_patterns)
             if not ok:
                 return PolicyResult(allowed=False, reason=reason)
 
