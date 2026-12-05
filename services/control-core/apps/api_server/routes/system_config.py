@@ -22,7 +22,7 @@ from apps.api_server.dependencies import require_admin, require_system_access
 logger = logging.getLogger(__name__)
 # Router-wide RBAC gate (GET → system:read, other methods → system:write; /estop
 # only needs a login — see require_system_access). The sandbox, autostart,
-# restore and shell writers add require_admin on top.
+# restore, shell and the 15 unused system endpoints add require_admin on top.
 router = APIRouter(dependencies=[Depends(require_system_access())])
 
 
@@ -162,7 +162,7 @@ class DaemonRequest(BaseModel):
     command: str | None = Field(None, max_length=1000)
 
 
-@router.get("/daemon")
+@router.get("/daemon", dependencies=[Depends(require_admin())])
 async def daemon_status_endpoint():
     """Autostart status (HKCU Run key — no administrator required)."""
     from packages.platform.windows.daemon import daemon_status, is_app_running
@@ -422,7 +422,7 @@ class PluginRequest(BaseModel):
     approved: bool = True
 
 
-@router.get("/plugins")
+@router.get("/plugins", dependencies=[Depends(require_admin())])
 async def plugins_list():
     from packages.kernel.plugin_loader import load_approved, scan_plugins
 
@@ -430,7 +430,7 @@ async def plugins_list():
     return {"success": True, "data": scan_plugins()}
 
 
-@router.post("/plugins")
+@router.post("/plugins", dependencies=[Depends(require_admin())])
 async def plugins_action(body: PluginRequest):
     from packages.kernel.plugin_loader import approve, load_approved, scan_plugins
 
@@ -537,7 +537,7 @@ class MoARequest(BaseModel):
     providers: list[str] | None = Field(None, max_length=4)
 
 
-@router.post("/moa")
+@router.post("/moa", dependencies=[Depends(require_admin())])
 async def moa_endpoint(body: MoARequest):
     """F2-8: 2-3 models answer in parallel, synthesizer merges. Opt-in."""
     from packages.kernel.review_engine import moa_generate
@@ -568,7 +568,7 @@ class ProtectRequest(BaseModel):
     protect: bool = True
 
 
-@router.post("/write-protect")
+@router.post("/write-protect", dependencies=[Depends(require_admin())])
 async def write_protect(body: ProtectRequest):
     """F1-9 slice: toggle read-only on a directory tree (attrib /S /D)."""
     from packages.kernel.review_engine import protect_directory
@@ -587,7 +587,7 @@ class SkillLifecycleRequest(BaseModel):
     action: str = Field(..., pattern=r"^(approve|reject)$")
 
 
-@router.get("/skill-lifecycle")
+@router.get("/skill-lifecycle", dependencies=[Depends(require_admin())])
 async def skill_lifecycle_list():
     """N2: candidates / stable / demoted skills."""
     from packages.kernel.skill_lifecycle import list_lifecycle
@@ -595,7 +595,7 @@ async def skill_lifecycle_list():
     return {"success": True, "data": list_lifecycle()}
 
 
-@router.post("/skill-lifecycle")
+@router.post("/skill-lifecycle", dependencies=[Depends(require_admin())])
 async def skill_lifecycle_action(body: SkillLifecycleRequest):
     from packages.kernel.skill_lifecycle import approve_candidate, _load_meta
 
@@ -617,7 +617,7 @@ async def skill_lifecycle_action(body: SkillLifecycleRequest):
 # ── N3: LLM cost tracker ─────────────────────────────────────────────
 
 
-@router.get("/cost")
+@router.get("/cost", dependencies=[Depends(require_admin())])
 async def cost_summary():
     """N3: today's spend, per-provider breakdown, recent anomalies."""
     from packages.kernel.cost_tracker import get_credential_pool_status, get_summary
@@ -628,7 +628,7 @@ async def cost_summary():
 # ── P9 (batch 21): usage dashboard data ─────────────────────────────
 
 
-@router.get("/usage")
+@router.get("/usage", dependencies=[Depends(require_admin())])
 async def usage_dashboard(range: str = "7d"):
     """P9: four-segment usage + daily series for the console dashboard."""
     from packages.kernel.cost_tracker import get_usage
@@ -663,7 +663,7 @@ def _db_url() -> str:
     return "sqlite:///" + str(Path(data) / "agent_platform.db")
 
 
-@router.get("/backup")
+@router.get("/backup", dependencies=[Depends(require_admin())])
 async def backup_list():
     """P7: list available database backups."""
     from packages.admin.backup_service import BackupService
@@ -671,7 +671,7 @@ async def backup_list():
     return {"success": True, "data": {"backups": BackupService.list_backups(str(_backup_dir()))}}
 
 
-@router.post("/backup")
+@router.post("/backup", dependencies=[Depends(require_admin())])
 async def backup_create():
     """P7: create a timestamped, integrity-checked SQLite backup (online-safe)."""
     from packages.admin.backup_service import BackupError, BackupService
@@ -717,7 +717,7 @@ async def backup_restore(body: BackupRestoreRequest):
     return {"success": True, "data": {"restored": name, "hint": "建议重启服务使恢复生效"}}
 
 
-@router.delete("/backup/{name}")
+@router.delete("/backup/{name}", dependencies=[Depends(require_admin())])
 async def backup_delete(name: str):
     """P7: delete a backup file."""
     from packages.admin.backup_service import BackupError, BackupService
@@ -763,14 +763,14 @@ class ConsensusRequest(BaseModel):
     choice: str | None = Field(None, pattern=r"^(yes|no|abstain)$")
 
 
-@router.get("/consensus")
+@router.get("/consensus", dependencies=[Depends(require_admin())])
 async def consensus_list():
     from packages.kernel.terminal_bus_dag import list_proposals
 
     return {"success": True, "data": list_proposals()}
 
 
-@router.post("/consensus")
+@router.post("/consensus", dependencies=[Depends(require_admin())])
 async def consensus_action(body: ConsensusRequest):
     from packages.kernel.terminal_bus_dag import list_proposals, propose, resolve, vote
 
@@ -815,7 +815,7 @@ def _get_dag():
     return _dag_instance
 
 
-@router.post("/dag")
+@router.post("/dag", dependencies=[Depends(require_admin())])
 async def dag_action(body: DAGRequest):
     dag = _get_dag()
     if body.action == "add":

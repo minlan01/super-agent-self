@@ -2,9 +2,10 @@
 
 ``system_config`` carries ``require_system_access`` router-wide (GET → system:read,
 other methods → system:write; ``/estop`` only needs a login), the sandbox,
-autostart, restore and shell writers add ``require_admin`` on top.
+autostart, restore, shell and the 15 packaged-UI-unused system operations add
+``require_admin`` on top.
 ``kernel_events`` carries ``require_permission("chat", "read")`` router-wide and
-``chat:write`` on its three POSTs.
+``require_admin`` on its three POSTs.
 
 These tests pin the gate, not the handlers: "allowed" means the status code is
 neither 401 nor 403.
@@ -354,11 +355,20 @@ class TestAuthDisabled:
         assert anonymous.get(f"{SYSTEM}/api-slots").status_code not in (401, 403)
         assert anonymous.get(f"{KERNEL}/stats").status_code not in (401, 403)
 
+    def test_anonymous_kernel_post_is_allowed(self, anonymous, side_effects, monkeypatch):
+        # The dev-mode pass-through of require_permission covers require_admin
+        # too: the anonymous POST reaches the handler (400: no such turn).
+        monkeypatch.setenv("REQUIRE_AUTH", "0")
+        clear_settings_cache()
+        resp = anonymous.post(f"{KERNEL}/turns/x/cancel")
+        assert resp.status_code not in (401, 403), f"turns/x/cancel -> {resp.status_code}"
+        assert side_effects == []
+
 
 # ── G. kernel_events ─────────────────────────────────────────────────────
 
 
-# The POSTs of the router, each adding chat:write to the router's chat:read.
+# The POSTs of the router, admin-gated like the unused system ops (no caller).
 KERNEL_POSTS = ["cancel", "resume", "fork"]
 
 
@@ -366,7 +376,7 @@ class TestKernelEvents:
     def test_default_user_can_read(self, plain_user):
         assert plain_user.get(f"{KERNEL}/stats").status_code not in (401, 403)
 
-    # viewer is the seeded role with chat:read and no chat:write. The default
+    # viewer is the seeded role with chat:read and no chat:write or admin. The
     # `user` role seeds chat:write as well, so it is not a "reader without write".
     @pytest.mark.parametrize("action", KERNEL_POSTS)
     def test_reader_without_chat_write_cannot_post(self, viewer, action):
@@ -431,3 +441,85 @@ class TestEstopLookalike:
         resp = plain_user.post(f"{SYSTEM}/estop", json={"action": "on"})
         assert resp.status_code not in (401, 403)
         assert side_effects == ["estop.on"]
+
+
+# ── J. The unused system ops and the kernel turn writes are admin-gated ──
+
+# The 15 system operations the packaged UI never calls, admin-only on top of the
+# router gate, and the three kernel turn writes swapped from chat:write to
+# require_admin (no production caller, no ownership data to key a check on).
+# The 4th element names the non-admin client that already passes the router
+# gate — GET on system:read (operator), anything else on system:write
+# (system_writer) — so the pinned 403 can only come from require_admin.
+UNUSED_SYSTEM_OPS = [
+    pytest.param("get", "/daemon", None, "operator", id="get-daemon"),
+    pytest.param("get", "/plugins", None, "operator", id="get-plugins"),
+    pytest.param("post", "/plugins", {"name": "x"}, "system_writer", id="post-plugins"),
+    pytest.param("post", "/moa", {"prompt": "hello world"}, "system_writer", id="post-moa"),
+    pytest.param(
+        "post", "/write-protect", {"path": "x"}, "system_writer", id="post-write-protect"
+    ),
+    pytest.param("get", "/skill-lifecycle", None, "operator", id="get-skill-lifecycle"),
+    pytest.param(
+        "post",
+        "/skill-lifecycle",
+        {"candidate_id": "abc", "action": "approve"},
+        "system_writer",
+        id="post-skill-lifecycle",
+    ),
+    pytest.param("get", "/cost", None, "operator", id="get-cost"),
+    pytest.param("get", "/usage", None, "operator", id="get-usage"),
+    pytest.param("get", "/backup", None, "operator", id="get-backup"),
+    pytest.param("post", "/backup", None, "system_writer", id="post-backup"),
+    pytest.param("delete", "/backup/x", None, "system_writer", id="delete-backup"),
+    pytest.param("get", "/consensus", None, "operator", id="get-consensus"),
+    pytest.param("post", "/consensus", {"action": "list"}, "system_writer", id="post-consensus"),
+    pytest.param("post", "/dag", {"action": "graph"}, "system_writer", id="post-dag"),
+]
+
+
+class TestAdminGateOnUnusedEndpoints:
+    """Non-admin fixtures never reach the handlers. A 403 on the 15 system
+    operations can only come from require_admin: the GETs pass the router gate
+    on system:read (operator), the writes on system:write (system_writer), and
+    neither client holds system:admin. chat:write without admin is 403 on the
+    kernel turn writes. Only rejection is pinned — an allowed call would really
+    execute these handlers."""
+
+    @pytest.mark.parametrize(("method", "path", "body", "client_name"), UNUSED_SYSTEM_OPS)
+    def test_non_admin_is_403(self, side_effects, request, method, path, body, client_name):
+        client = request.getfixturevalue(client_name)
+        resp = client.request(method.upper(), SYSTEM + path, json=body)
+        assert resp.status_code == 403, f"{method} {path} -> {resp.status_code}"
+        assert side_effects == []
+
+    @pytest.mark.parametrize("action", KERNEL_POSTS)
+    def test_chat_writer_without_admin_is_403(self, plain_user, side_effects, action):
+        resp = plain_user.post(f"{KERNEL}/turns/x/{action}")
+        assert resp.status_code == 403, f"turns/x/{action} -> {resp.status_code}"
+        assert side_effects == []
+
+
+# ── K. The admin passes the new gates ────────────────────────────────────
+
+
+class TestAdminPassesNewGates:
+    """The forward cases for the gates above: an admin request gets through
+    require_admin and reaches the handler. There is no turn "x" in any
+    session, so the kernel handlers answer with their own deterministic
+    errors (kernel_events.py: cancel/resume 400, fork 404) — the exact code
+    pins that the handler ran, not the gate."""
+
+    @pytest.mark.parametrize(
+        ("action", "status"), [("cancel", 400), ("resume", 400), ("fork", 404)]
+    )
+    def test_admin_reaches_the_turn_handlers(self, admin, side_effects, action, status):
+        resp = admin.post(f"{KERNEL}/turns/x/{action}")
+        assert resp.status_code == status, f"turns/x/{action} -> {resp.status_code}"
+        # The handler ran to its not-found error, touching none of the callees.
+        assert side_effects == []
+
+    def test_admin_reads_a_gated_system_endpoint(self, admin):
+        # GET /cost is a read-only cost-tracker summary: no callee of the
+        # side_effects fixture, no external request, no file write.
+        assert admin.get(f"{SYSTEM}/cost").status_code not in (401, 403)
