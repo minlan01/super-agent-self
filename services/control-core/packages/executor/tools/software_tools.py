@@ -74,6 +74,50 @@ def _matches(haystack: str, needle: str) -> bool:
     return needle in haystack
 
 
+# winget runs via create_subprocess_exec (argv list, no shell); deny-list is defense in depth.
+_APP_FORBIDDEN_CHARS = "\"`$;|&<>"
+
+
+def _normalize_app(args: dict[str, Any]) -> str | None:
+    """The ``app`` argument as a stripped string, or ``None`` if not a string.
+
+    Both the pre-execution check and ``execute()`` read the app name through
+    this one helper so a non-string ``app`` is rejected the same way everywhere.
+    """
+    app = args.get("app")
+    if not isinstance(app, str):
+        return None
+    # Full-width (U+3000) and no-break (U+00A0) spaces are ordinary in CJK
+    # display names, but isprintable() treats both as invisible — turn them
+    # into plain spaces before stripping.
+    return app.replace("\u3000", " ").replace("\xa0", " ").strip()
+
+
+def _software_install_check_fn(args: dict[str, Any]) -> tuple[bool, str]:
+    """Pre-execution safety check for software.install.
+
+    Deny-list style: reject only a non-string name, the empty name, runaway
+    length, option-like leading dashes, control/invisible characters, and
+    shell/quote metacharacters — everything a real winget display name may
+    contain (plus signs, brackets, commas, ...) passes. The approval prompt
+    binds to this display name, so keep it inert.
+    """
+    app = _normalize_app(args)
+    if app is None:
+        return False, "app must be a string"
+    if not app:
+        return False, "app is required"
+    if len(app) > 200:
+        return False, "app is too long (max 200 characters)"
+    if app.startswith("-"):
+        return False, "app must not start with '-'"
+    if not app.isprintable():
+        return False, "app must not contain control or invisible characters"
+    if any(ch in _APP_FORBIDDEN_CHARS for ch in app):
+        return False, 'app contains forbidden characters (" ` $ ; | & < >)'
+    return True, ""
+
+
 @tool_registry.register(
     category="system",
     risk_level="low",
@@ -127,6 +171,7 @@ class SoftwareListTool(ToolBase):
     category="system",
     risk_level="high",
     emoji="📦",
+    check_fn=_software_install_check_fn,
     params_schema={
         "type": "object",
         "required": ["app"],
@@ -150,7 +195,9 @@ class SoftwareInstallTool(ToolBase):
     )
 
     async def execute(self, args: dict[str, Any], context: ExecutionContext) -> ToolResult:
-        app = str(args.get("app", "")).strip()
+        app = _normalize_app(args)
+        if app is None:
+            return ToolResult(success=False, error="app must be a string")
         if not app:
             return ToolResult(success=False, error="app is required")
 
