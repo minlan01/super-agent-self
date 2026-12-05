@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -49,8 +50,9 @@ def _delegate_local_check_fn(args: dict[str, Any]) -> tuple[bool, str]:
     and pass without a task.  A non-integer ``timeout`` used to raise an
     uncaught ValueError at ``int()`` in execute() — rejected here instead.
     An explicit ``timeout: null`` enters the check too (``"timeout" in
-    args``, not ``is not None``): ``args.get`` does not fall back to the
-    default when the key is present, so ``int(None)`` would raise there.
+    args``, not ``is not None``).  Defense in depth: execute() now tolerates
+    a null timeout by falling back to the default, but the check still
+    rejects it by type so the schema contract stays "integer".
     """
     # default "" (not None) matches execute() — a missing agent is the
     # documented discovery mode; an explicit null is still rejected below
@@ -70,6 +72,16 @@ def _delegate_local_check_fn(args: dict[str, Any]) -> tuple[bool, str]:
         return False, "task must be a string"
     if not task.strip():
         return False, "task is required"
+    if "\x00" in task:
+        # NUL flows into the subprocess argv: Windows silently truncates the
+        # command line at it, POSIX raises an uncaught ValueError in exec
+        return False, "task must not contain NUL"
+    if re.match(r"^--?[A-Za-z]", task.strip()):
+        # task is appended as the final argv element: a first word shaped
+        # like a CLI option would be consumed by the delegate's own flag
+        # parser.  A dash followed by whitespace ("- do X") is a plain
+        # Markdown-style prompt and stays legal.
+        return False, "task must not start with a command-line option"
     if len(task) > 8000:
         return False, "task is too long (max 8000 characters)"
     timeout = args.get("timeout")
@@ -88,12 +100,19 @@ def _delegate_local_check_fn(args: dict[str, Any]) -> tuple[bool, str]:
     check_fn=_delegate_local_check_fn,
     params_schema={
         "type": "object",
-        "required": ["agent", "task"],
+        # ``task`` is NOT listed: the router enforces schema ``required``
+        # before dispatch, and discovery mode (agent missing/""/list/"?")
+        # never reads a task — listing it here would kill discovery in
+        # production
+        "required": ["agent"],
         "properties": {
             "agent": {"type": "string", "description": "One of the detected agents, e.g. 'claude'"},
             "task": {
                 "type": "string",
-                "description": "Self-contained task prompt for the agent (max 8000 characters)",
+                "description": (
+                    "Self-contained task prompt for the agent, required unless "
+                    "agent is 'list' or '?' (max 8000 characters)"
+                ),
             },
             "timeout": {"type": "integer", "description": "Seconds (default 300, min 10, max 900)"},
         },
@@ -127,6 +146,18 @@ class LocalAgentDelegateTool(ToolBase):
         task = str(args.get("task", "")).strip()
         if not task:
             return ToolResult(success=False, error="task is required")
+        if "\x00" in task:
+            # NUL flows into the subprocess argv: Windows silently truncates
+            # the command line at it, POSIX raises an uncaught ValueError
+            return ToolResult(success=False, error="task must not contain NUL")
+        if re.match(r"^--?[A-Za-z]", task):
+            # task is appended as the final argv element: a first word shaped
+            # like a CLI option would be consumed by the delegate's own flag
+            # parser; "- do X" (dash + whitespace) stays legal
+            return ToolResult(
+                success=False,
+                error="task must not start with a command-line option",
+            )
         if agent not in _AGENT_COMMANDS or not shutil.which(_AGENT_COMMANDS[agent][0]):
             return ToolResult(success=False, error=f"agent '{agent}' not found in PATH")
         # raw may be None when the key is present with an explicit null
@@ -142,11 +173,13 @@ class LocalAgentDelegateTool(ToolBase):
                 cwd=context.workspace_root,
             )
             out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             # S4: kill the orphan process before returning
             proc.kill()
             await proc.wait()
-            return ToolResult(success=False, error=f"{agent} timed out after {timeout}s (process killed)")
+            return ToolResult(
+                success=False, error=f"{agent} timed out after {timeout}s (process killed)"
+            )
         except FileNotFoundError:
             return ToolResult(success=False, error=f"{agent} executable not found")
         text = out.decode("utf-8", errors="replace")[-6000:]
@@ -192,7 +225,9 @@ def list_slots() -> list[dict[str, Any]]:
             migrated = True
     if migrated:
         try:
-            _slots_path().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            _slots_path().write_text(
+                json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
         except Exception:
             pass
     return data
