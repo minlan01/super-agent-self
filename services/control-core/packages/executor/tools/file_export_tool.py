@@ -74,16 +74,7 @@ class FileExportTool(ToolBase):
 
         try:
             shutil.copy2(str(src), str(dst))
-            return ToolResult(
-                success=True,
-                output=f"File exported to: {dst}",
-                data={
-                    "source": str(src),
-                    "destination": str(dst),
-                    "size": dst.stat().st_size,
-                    "name": dst.name,
-                },
-            )
+            size_bytes = dst.stat().st_size
         except PermissionError:
             return ToolResult(
                 success=False,
@@ -91,3 +82,11 @@ class FileExportTool(ToolBase):
             )
         except Exception as e:
             return ToolResult(success=False, error=f"Export failed: {e}")
+
+        # Returned from outside the try: a failure while building this result
+        # must surface as a real exception, not as "Export failed".
+        return ToolResult(
+            success=True,
+            output=f"File exported to: {dst} ({size_bytes} bytes)",
+            artifacts=[str(dst)],
+        )

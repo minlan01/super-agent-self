@@ -112,17 +112,7 @@ class ImageGenTool(ToolBase):
 
             output_path = make_path(prompt_text[:20] or "generated", "png")
             output_path.write_bytes(image_response.content)
-
-            return ToolResult(
-                success=True,
-                output="Image saved: " + str(output_path),
-                data={
-                    "path": str(output_path),
-                    "size_bytes": len(image_response.content),
-                    "dimensions": image_size,
-                    "prompt": prompt_text,
-                },
-            )
+            size_bytes = len(image_response.content)
 
         except (BlockedURLError, TooManyRedirectsError) as error:
             return ToolResult(
@@ -135,3 +125,11 @@ class ImageGenTool(ToolBase):
             return ToolResult(success=False, error="Cannot connect to ZhipuAI API")
         except Exception as error:
             return ToolResult(success=False, error="Image generation failed: " + str(error))
+
+        # Returned from outside the try: a failure while building this result
+        # must surface as a real exception, not as "Image generation failed".
+        return ToolResult(
+            success=True,
+            output=f"Image saved: {output_path} ({image_size}, {size_bytes} bytes)",
+            artifacts=[str(output_path)],
+        )

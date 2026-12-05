@@ -79,12 +79,8 @@ class WordGenTool(ToolBase):
 
         return ToolResult(
             success=True,
-            output="Word document saved: " + str(output_path),
-            data={
-                "path": str(output_path),
-                "format": "docx",
-                "size_bytes": output_path.stat().st_size,
-            },
+            output=f"Word document saved: {output_path} ({output_path.stat().st_size} bytes)",
+            artifacts=[str(output_path)],
         )
 
 
@@ -153,12 +149,8 @@ class ExcelGenTool(ToolBase):
 
         return ToolResult(
             success=True,
-            output="Excel file saved: " + str(output_path),
-            data={
-                "path": str(output_path),
-                "format": "xlsx",
-                "row_count": len(data_rows),
-            },
+            output=f"Excel file saved: {output_path} ({len(data_rows)} rows)",
+            artifacts=[str(output_path)],
         )
 
 
@@ -228,10 +220,6 @@ class PptGenTool(ToolBase):
 
         return ToolResult(
             success=True,
-            output="PowerPoint saved: " + str(output_path),
-            data={
-                "path": str(output_path),
-                "format": "pptx",
-                "slide_count": len(slide_definitions) + 1,
-            },
+            output=f"PowerPoint saved: {output_path} ({len(slide_definitions) + 1} slides)",
+            artifacts=[str(output_path)],
         )

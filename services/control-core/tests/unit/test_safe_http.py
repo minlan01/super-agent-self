@@ -282,9 +282,9 @@ class TestImageGenDownloadGuard:
 
         monkeypatch.setattr(image_gen_tool, "get_guarded", guarded)
 
-        # ``success`` is deliberately not asserted here: the success branch
-        # trips over a pre-existing bug of its own (ToolResult has no ``data``
-        # field). This test only pins the download call.
+        # ``success`` is deliberately not asserted here: this test only pins
+        # the download call. The success branch (building the ``ToolResult``
+        # included) is covered by tests/unit/test_tool_result_success_paths.py.
         await ImageGenTool().execute({"prompt": "a cat"}, None)
 
         assert calls == [(self._IMAGE_URL, 30)]
