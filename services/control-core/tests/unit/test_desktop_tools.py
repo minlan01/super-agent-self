@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from packages.executor.tools.desktop_tools import (
+    _SELECTOR_KEYS,
     DesktopClick,
     DesktopScreenshot,
     DesktopType,
@@ -127,6 +128,8 @@ class TestDesktopClickCheckFn:
         entry = tool_registry.get_tool("desktop.click")
         assert entry is not None
         assert entry.check_fn is _desktop_click_check_fn
+        # stale-state gate: both identifiers are mandatory at the schema too
+        assert entry.params_schema["required"] == ["window_id", "expected_ui_digest"]
 
     @pytest.mark.parametrize(
         "args",
@@ -287,6 +290,31 @@ class TestDesktopClickCheckFn:
         )
         assert ok is False
         assert "window_id is too long (max 200 characters)" in why
+
+    def test_normalized_non_string_selector_over_cap_rejected(self) -> None:
+        # _selectors() str()s non-string selectors before execute() uses
+        # them — the cap must judge the normalized value, not the raw arg
+        ok, why = _desktop_click_check_fn(
+            {
+                "window_id": "win32:1",
+                "expected_ui_digest": "d",
+                "automation_id": ["a"] * 120,  # str() -> ~600 chars
+            }
+        )
+        assert ok is False
+        assert "automation_id is too long (max 200 characters)" in why
+
+    def test_schema_properties_pinned_to_selector_keys(self) -> None:
+        # the schema hard-codes the four selector keys — pin it to the
+        # module constant so the two cannot drift apart silently
+        schema = tool_registry.get_tool("desktop.click").params_schema
+        assert set(schema["properties"]) == {
+            "window_id",
+            "expected_ui_digest",
+            "x",
+            "y",
+            "coordinate_fallback_approved",
+        } | set(_SELECTOR_KEYS)
 
 
 class TestDesktopType:

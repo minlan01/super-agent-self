@@ -68,14 +68,15 @@ def _desktop_click_check_fn(args: dict[str, Any]) -> tuple[bool, str]:
     """Pre-execution parameter check for desktop.click.
 
     Shape only (check_fn gets no context): required identifiers, coordinate
-    gating, selector presence, and a 200-char cap on every string argument.
-    The coordinate-fallback semantics themselves are unchanged and still
-    enforced in execute().
+    gating, selector presence, and a 200-char cap (500 for name) on every
+    string argument. Coordinate fallback passes the same strict ``is True``
+    gate as execute().
     """
     for key in ("window_id", "expected_ui_digest"):
         value = args.get(key)
         if not isinstance(value, str) or not value.strip():
             return False, f"{key} must be a non-empty string"
+    selectors = _selectors(args)
     has_x = args.get("x") is not None
     has_y = args.get("y") is not None
     if has_x or has_y:
@@ -85,20 +86,27 @@ def _desktop_click_check_fn(args: dict[str, Any]) -> tuple[bool, str]:
                 return False, "x and y must both be integers"
         if args.get("coordinate_fallback_approved") is not True:
             return False, "coordinate fallback requires explicit approval"
-    elif not any(_selectors(args).values()):
+    elif not any(selectors.values()):
         return False, (
             "at least one semantic UIA selector is required "
             "(automation_id/control_type/name/class_name)"
         )
+    # Length caps run on the _selectors()-normalized values — normalization
+    # applies str() to non-strings before execute() uses them, so a raw
+    # non-string selector must not bypass the cap by skipping this loop.
     for key in _CLICK_STRING_KEYS:
-        value = args.get(key)
-        if isinstance(value, str):
-            # ``name`` mirrors UIA element titles (e.g. browser tab captions)
-            # and gets the same 500-char cap as desktop.type's text; the rest
-            # stay at 200
-            max_len = _MAX_TEXT_LENGTH if key == "name" else 200
-            if len(value) > max_len:
-                return False, f"{key} is too long (max {max_len} characters)"
+        if key in _SELECTOR_KEYS:
+            value = selectors[key]
+            if value is None:
+                continue
+        else:
+            value = args.get(key)
+        # ``name`` mirrors UIA element titles (e.g. browser tab captions)
+        # and gets the same 500-char cap as desktop.type's text; the rest
+        # stay at 200
+        max_len = _MAX_TEXT_LENGTH if key == "name" else 200
+        if len(value) > max_len:
+            return False, f"{key} is too long (max {max_len} characters)"
     return True, ""
 
 
