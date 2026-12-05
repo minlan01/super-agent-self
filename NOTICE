@@ -1,0 +1,101 @@
+NOTICE
+
+This file records copyright and licensing notices for this repository.
+
+1. Original code
+
+Copyright © 2026 minlan01
+
+The original code in this repository written by minlan01 is licensed under
+the PolyForm Noncommercial License 1.0.0. See the LICENSE file at the
+repository root for the full license text.
+
+2. Third-party code (MIT)
+
+The following third-party code remains licensed under its original MIT
+license. The repository-level PolyForm Noncommercial License 1.0.0 does not
+change their licensing:
+
+(a) apps/web-console-src/ (entire directory)
+
+    Vendored from more_agents/unified-admin (see docs/baseline-commits.md).
+    It retains its own bundled MIT LICENSE file
+    ("Copyright (c) 2026 OpenClaw Web Contributors").
+
+(b) Source files carrying third-party copyright headers
+
+    OpenClaw Foundation:
+      - apps/desktop/src/ui/modules/dock-layout.ts
+      - apps/desktop/src/ui/modules/shortcuts.ts
+      "Portions Copyright (c) 2026 OpenClaw Foundation, MIT License."
+
+    Nous Research (Hermes Agent):
+      - services/control-core/packages/executor/tools/skill_learn_tool.py
+      - services/control-core/packages/llm_gateway/transports/__init__.py
+      - services/control-core/packages/llm_gateway/transports/base.py
+      - services/control-core/tests/unit/test_provider_transports.py
+      "Portions Copyright (c) 2025 Nous Research, MIT License."
+      (skill_learn_tool.py additionally notes
+       "Source: hermes-agent/agent/learn_prompt.py")
+
+    Earendil Inc.:
+      - apps/desktop/src/ui/types.ts
+      - services/control-core/packages/llm_gateway/error_classifier.py
+      "Portions Copyright (c) 2026 Earendil Inc., MIT License."
+
+    xiaoyuanda666-ship-it (Source: BaiLongma):
+      - apps/desktop/src/ui/modules/activity.ts
+      "Portions Copyright (c) 2026 xiaoyuanda666-ship-it, MIT License. Source: BaiLongma src/ui/brain-ui/app.js:1046-1121"
+
+The rights granted by the copyright holders of the third-party MIT code
+listed above -- including the right to commercial use -- are not restricted
+by this repository's root license.
+
+---
+
+中文说明
+
+1. 原始代码
+
+Copyright © 2026 minlan01
+
+本仓库中由 minlan01 编写的原始代码按 PolyForm Noncommercial License 1.0.0
+授权，完整许可文本见仓库根目录的 LICENSE 文件。
+
+2. 第三方代码（MIT）
+
+下列第三方代码仍按其原始 MIT 许可证授权，本仓库的根协议
+（PolyForm Noncommercial 1.0.0）不改变它们的授权：
+
+(a) apps/web-console-src/ 整个目录
+
+    vendored 自 more_agents/unified-admin（见 docs/baseline-commits.md），
+    保留其自带的 MIT LICENSE 文件
+    （"Copyright (c) 2026 OpenClaw Web Contributors"）。
+
+(b) 带第三方版权头的源文件
+
+    OpenClaw Foundation：
+      - apps/desktop/src/ui/modules/dock-layout.ts
+      - apps/desktop/src/ui/modules/shortcuts.ts
+      原文："Portions Copyright (c) 2026 OpenClaw Foundation, MIT License."
+
+    Nous Research（Hermes Agent）：
+      - services/control-core/packages/executor/tools/skill_learn_tool.py
+      - services/control-core/packages/llm_gateway/transports/__init__.py
+      - services/control-core/packages/llm_gateway/transports/base.py
+      - services/control-core/tests/unit/test_provider_transports.py
+      原文："Portions Copyright (c) 2025 Nous Research, MIT License."
+      （skill_learn_tool.py 另注明
+       "Source: hermes-agent/agent/learn_prompt.py"）
+
+    Earendil Inc.：
+      - apps/desktop/src/ui/types.ts
+      - services/control-core/packages/llm_gateway/error_classifier.py
+      原文："Portions Copyright (c) 2026 Earendil Inc., MIT License."
+
+    xiaoyuanda666-ship-it（Source: BaiLongma）：
+      - apps/desktop/src/ui/modules/activity.ts
+      原文："Portions Copyright (c) 2026 xiaoyuanda666-ship-it, MIT License. Source: BaiLongma src/ui/brain-ui/app.js:1046-1121"
+
+上述第三方 MIT 代码的版权方所授予的权利（包括商业使用）不受本仓库根协议的限制。

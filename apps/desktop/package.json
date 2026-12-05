@@ -2,7 +2,7 @@
   "name": "zcode-desktop",
   "private": true,
   "version": "1.0.0",
-  "license": "LicenseRef-Proprietary-Personal",
+  "license": "SEE LICENSE IN ../../LICENSE",
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -268,3 +268,7 @@ Dashboard 包含 8 个面板：HTTP 请求速率、延迟百分位（p50/p95/p99
 - **v2.2.0** — Sprint 23-25：Alembic迁移 + CI/CD + 配置验证 + 用户认证 + Chat UI + 密码哈希升级 — 898 tests
 - **v2.0.0** — Sprint 17-22：Bash/Web/Cron/MCP/子Agent/多LLM/安全加固/生产就绪 — 802 tests
 - **v1.0.0** — Sprint 1-16：完整核心平台 + 个人版 + 语音/视觉/桌面 + Docker — 530 tests
+
+## 许可证
+
+本仓库的原始代码采用 PolyForm Noncommercial License 1.0.0 授权：非商业用途可自由使用，商业用途需另行取得授权，完整许可文本见仓库根目录的 LICENSE 文件。仓库中包含的第三方 MIT 代码（如 apps/web-console-src 及带版权头的源文件）仍按其原始 MIT 许可证授权，详见仓库根目录的 NOTICE 文件。
