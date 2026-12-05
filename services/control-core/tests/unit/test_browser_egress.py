@@ -67,6 +67,7 @@ class FakeRequest:
         main_frame: bool = True,
         frame_error: bool = False,
         page: Any = None,
+        redirected_from: Any = None,
     ) -> None:
         self.url = url
         self.method = "GET"
@@ -74,9 +75,14 @@ class FakeRequest:
         self.main_frame = main_frame
         self.frame_error = frame_error
         self.page = page if page is not None else FakePage()
+        self._redirected_from = redirected_from
 
     def is_navigation_request(self) -> bool:
         return self.navigation
+
+    @property
+    def redirected_from(self) -> Any:
+        return self._redirected_from
 
     @property
     def frame(self) -> FakeFrame:
@@ -528,9 +534,69 @@ class TestRequestListener:
         assert await guard.settle() is True
         assert guard.tainted is False
 
+    async def test_subresource_redirect_hop_is_rechecked(self):
+        # a script-driven request that followed a redirect is judged even
+        # though it is no navigation: its request has already been sent
+        context, guard = make_guard()
+        request = FakeRequest(
+            "http://10.0.0.1/x?secret=1",
+            navigation=False,
+            redirected_from=FakeRequest(PUBLIC_URL),
+            page=FakePage(),
+        )
+        guard.on_request(request)
+        assert await guard.settle() is True
+        assert guard.tainted is True
+        assert "redirect hop" in guard.taint_reason
+        assert "10.0.0.1" in guard.taint_reason
+        assert "secret" not in guard.taint_reason
+        assert request.page.closed is True
+        assert context.closed is False
+
+    @pytest.mark.parametrize("url, tainted", [(PUBLIC_URL, False), ("http://10.0.0.1/x", True)])
+    async def test_redirect_hop_whose_parent_cannot_be_read_is_rechecked(self, url, tainted):
+        # redirected_from cannot be read (frame gone, ...) — the hop is judged
+        # on its own URL rather than skipped
+        class UnreadableParent(FakeRequest):
+            @property
+            def redirected_from(self) -> Any:
+                raise RuntimeError("Service Worker requests are not handled by Page or Context")
+
+        _context, guard = make_guard()
+        checked: list[str] = []
+        real_check = guard.check
+
+        async def spy(target: str) -> tuple[bool, str]:
+            checked.append(target)
+            return await real_check(target)
+
+        guard.check = spy
+        request = UnreadableParent(url, page=FakePage())
+        guard.on_request(request)
+
+        assert await guard.settle() is True
+        assert checked == [url]
+        assert guard.tainted is tainted
+        assert request.page.closed is tainted
+
+    async def test_plain_subresource_with_a_safe_parent_is_left_alone(self):
+        # a hop whose own target is public passes the re-check like a safe
+        # navigation does
+        _context, guard = make_guard()
+        request = FakeRequest(
+            PUBLIC_URL + "img",
+            navigation=False,
+            redirected_from=FakeRequest(PUBLIC_URL),
+            page=FakePage(),
+        )
+        guard.on_request(request)
+        assert await guard.settle() is True
+        assert guard.tainted is False
+        assert request.page.closed is False
+
     @pytest.mark.parametrize("url, tainted", [(PUBLIC_URL, False), ("http://10.0.0.1/x", True)])
     async def test_request_that_cannot_be_classified_is_rechecked(self, url, tainted):
-        # skipping one would be the only URL check a redirect hop ever gets
+        # skipping one would leave a request unjudged
         class UnclassifiableRequest(FakeRequest):
             def is_navigation_request(self) -> bool:
                 raise RuntimeError("Service Worker requests are not handled by Page or Context")

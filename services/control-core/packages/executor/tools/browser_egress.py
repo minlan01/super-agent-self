@@ -8,11 +8,13 @@ context itself and runs ``ssrf_guard`` on four layers:
 
 * ``context.route("**/*")``       — before the request is sent; unsafe → abort.
 * ``context.route_web_socket()``  — ws(s):// handshakes never reach ``route()``.
-* ``context.on("request")``       — after the fact: navigation requests are
-                                    re-checked. A redirect follow-up is NOT
-                                    routed (measured on Playwright 1.62 /
-                                    Chromium 151), so this is the only URL
-                                    check a redirect hop ever gets.
+* ``context.on("request")``       — after the fact: navigation requests and
+                                    every redirect follow-up are re-checked
+                                    (``request.redirected_from``). A redirect
+                                    follow-up is NOT routed (measured on
+                                    Playwright 1.62 / Chromium 151): the
+                                    browser has already sent its request, so
+                                    this check can only stop what comes back.
 * ``context.on("response")``      — after the fact: ``response.server_addr()``
                                     is an internal IP → taint + close.
 
@@ -341,25 +343,27 @@ class BrowserEgressGuard:
     def on_request(self, request: Any) -> None:
         try:
             navigation = request.is_navigation_request()
+            redirected = request.redirected_from is not None
+            recheck = navigation or redirected
         except Exception as exc:
             # cannot tell (worker-owned request, frame gone) — re-check it all
-            # the same: skipping one would be the only URL check a redirect
-            # hop ever gets
+            # the same: a redirect hop must not slip past a failed read
             logger.debug("Egress request listener cannot classify one, re-checking: %s", exc)
-            navigation = True
-        if navigation:
-            self._spawn(self._recheck_navigation(request))
+            navigation, recheck = True, True
+        if recheck:
+            self._spawn(self._recheck_request(request, navigation))
 
-    async def _recheck_navigation(self, request: Any) -> None:
+    async def _recheck_request(self, request: Any, navigation: bool) -> None:
+        kind = "navigation" if navigation else "redirect hop"
         try:
             safe, reason = await self.check(_as_http(request.url))
             if safe:
                 return
-            self._taint(f"navigation to {redact_url(request.url)}: {reason}")
+            self._taint(f"{kind} to {redact_url(request.url)}: {reason}")
             await self._stop(request)
         except Exception as exc:
             self._taint(
-                f"navigation to {redact_url(request.url)}: "
+                f"{kind} to {redact_url(request.url)}: "
                 f"egress recheck failed ({type(exc).__name__})"
             )
             with contextlib.suppress(Exception):

@@ -175,6 +175,15 @@ class LocalServer:
                         "<html><body style='margin:0'><h1>public page</h1>"
                         '<img id="late" width="320" height="200"></body></html>'
                     )
+                elif path == "/fetch-hop":
+                    # a page script's fetch() that 302s to another local
+                    # server — the follow-up is not routed either
+                    port = parse_qs(urlsplit(self.path).query).get("to", ["0"])[0]
+                    self._send(
+                        "<html><head><title>local</title></head><body><script>"
+                        f"fetch('/hop?to={port}');"
+                        "</script></body></html>"
+                    )
                 elif path == "/hop":
                     # this follow-up is not routed either: the browser sends it for real
                     port = parse_qs(urlsplit(self.path).query).get("to", ["0"])[0]
@@ -484,6 +493,38 @@ class TestPageRequests:
         assert result.success is False
         assert result.error.lower().startswith("blocked by egress guard")
         assert _screenshots(tmp_path) == []
+
+    async def test_script_redirect_to_an_internal_target_closes_the_page_at_the_request(
+        self, live_browser, loopback_on, local_server, tmp_path, monkeypatch
+    ):
+        # a page script's fetch() that 302s to an internal target: the
+        # follow-up is never routed, and at the request event its request has
+        # already been sent — the request layer is what closes the page, the
+        # response layer never gets a say
+        internal = LocalServer()
+        internal.start()
+        try:
+            real_validate = browser_egress.validate_url_fast
+
+            def stand_in(url, **kwargs):
+                if url.startswith(internal.base + "/"):
+                    return False, "test stand-in"
+                return real_validate(url, **kwargs)
+
+            monkeypatch.setattr(browser_egress, "validate_url_fast", stand_in)
+
+            ec = _execution_context(tmp_path)
+            result = await BrowserOpen().execute(
+                {"url": f"{local_server.base}/fetch-hop?to={internal.port}"}, ec
+            )
+        finally:
+            internal.stop()
+
+        assert result.success is False
+        assert result.error.startswith("Blocked by egress guard")
+        assert "redirect hop" in ec._browser_egress.taint_reason
+        assert ec._browser_context.pages == []             # closed at the request layer
+        assert internal.hits == ["/secret.png"]            # the blind request did go out
 
 
 class TestScreenshotRecheck:
