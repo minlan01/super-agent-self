@@ -323,8 +323,9 @@ async def _process_sso_login(code: str, state: str | None, db: Session):
 
     user, is_new_user = sso.find_or_create_user(db, user_info)
     db.flush()
-    if is_new_user:
-        _ensure_rbac_role(db, user)
+    # Runs for existing users too: the sole enabled account is elevated on
+    # every SSO login; users already holding admin or disabled are left as-is.
+    _ensure_rbac_role(db, user)
 
     AuditRepository.create(db, AuditEventCreate(
         event_type=AuditEventType.SSO_USER_CREATED if is_new_user else AuditEventType.SSO_LOGIN,

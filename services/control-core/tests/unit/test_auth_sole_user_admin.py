@@ -1,12 +1,12 @@
 """The "only enabled account gets admin" rule of routes/auth.py, evaluated
-when an account registers and again when it logs in.
+when an account registers and again when it logs in (local or SSO).
 
 ``_ensure_rbac_role`` gives the admin role to a registering or logging-in user
 that has no admin role when it is the only enabled account; with several
-enabled accounts nothing is elevated. Driven through the real register and
-login routes on a bare app, the way tests/integration/test_rbac_integration.py
-drives login: REQUIRE_AUTH=1, the shared in-memory ``db`` with the seeded
-roles, ``get_db`` overridden.
+enabled accounts nothing is elevated. Driven through the real register, login
+and SSO-callback routes on a bare app, the way
+tests/integration/test_rbac_integration.py drives login: REQUIRE_AUTH=1, the
+shared in-memory ``db`` with the seeded roles, ``get_db`` overridden.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from sqlalchemy import select
 from apps.api_server.dependencies import get_db
 from apps.api_server.routes.auth import router as auth_router
 from packages.auth.rbac import get_rbac_service
+from packages.auth.sso import SSOConfig, SSOService
 from packages.config import clear_settings_cache
 from packages.db.models import AuditEvent, AuditEventType
 from packages.db.repositories.auth_repo import AuthRepository
@@ -26,6 +27,7 @@ from packages.db.repositories.rbac_repo import RBACRepository
 
 REGISTER = "/api/v1/auth/register"
 LOGIN = "/api/v1/auth/login"
+SSO_CALLBACK = "/api/v1/auth/sso/callback"
 PASSWORD = "sole-owner-pass-123"
 
 
@@ -65,6 +67,36 @@ def _role_names(db, username):
     """Names of the RBAC roles bound to the user (not the legacy User.role)."""
     user = AuthRepository.get_by_username(db, username)
     return {role.name for role in RBACRepository.get_user_roles(db, user.id)}
+
+
+def _sso_login(client, monkeypatch, sso_id):
+    """Log an existing user in through the real SSO callback route with a
+    stubbed IdP: the service is a real SSOService (enabled, JIT provisioning
+    on) so ``find_or_create_user`` runs its real matching — only
+    ``handle_callback``, which would talk to the IdP, returns fixed data.
+    """
+    config = SSOConfig()
+    config._loaded = True
+    config.enabled = True
+    config.client_id = "test-client"
+    config.provider = "google"
+    config.auto_create_users = True
+    config.default_role_on_create = "user"
+    service = SSOService(config)
+
+    async def _handle_callback(code, state):
+        return {
+            "user_info": {"sub": sso_id, "email": f"{sso_id}@idp.example.com"},
+            "state_data": {},
+        }
+
+    service.handle_callback = _handle_callback
+
+    async def _fake_get_sso_service():
+        return service
+
+    monkeypatch.setattr("apps.api_server.routes.auth.get_sso_service", _fake_get_sso_service)
+    return client.get(f"{SSO_CALLBACK}?code=stub-code&state=stub-state", follow_redirects=False)
 
 
 class TestSoleEnabledUserGetsAdmin:
@@ -169,4 +201,45 @@ class TestSoleUserElevationIsAudited:
         for username in ("legacy_a", "legacy_b", "legacy_a"):
             _login(client, username)
 
+        assert _elevation_events(db) == []
+
+
+class TestSoleUserRuleOnSSOLogin:
+    """The rule also holds on the SSO login path for a pre-existing account:
+    the sole enabled user is elevated (and audited), with several enabled
+    users nobody is."""
+
+    def test_sole_existing_user_is_elevated_and_audited(self, auth_client, monkeypatch):
+        client, db = auth_client
+        user = AuthRepository.create_user(db, username="sso_owner", password=PASSWORD)
+        user.sso_id = "sso-owner-1"
+        db.commit()
+
+        resp = _sso_login(client, monkeypatch, "sso-owner-1")
+
+        # RedirectResponse's default: 307 Temporary Redirect.
+        assert resp.status_code == 307, resp.text
+        assert _role_names(db, "sso_owner") == {"user", "admin"}
+        admin_role = RBACRepository.get_role_by_name(db, "admin")
+        events = [event for event in _elevation_events(db) if event.actor == user.id]
+        assert len(events) == 1
+        assert events[0].detail == {
+            "user_id": user.id,
+            "role_ids": [admin_role.id],
+            "reason": "sole_enabled_user",
+        }
+
+    def test_two_enabled_users_sso_login_does_not_elevate(self, auth_client, monkeypatch):
+        client, db = auth_client
+        sso_a = AuthRepository.create_user(db, username="sso_a", password=PASSWORD)
+        sso_a.sso_id = "sso-a-1"
+        AuthRepository.create_user(db, username="sso_b", password=PASSWORD)
+        db.commit()
+
+        resp = _sso_login(client, monkeypatch, "sso-a-1")
+
+        assert resp.status_code == 307, resp.text
+        # sso_a logged in and keeps exactly the default role; sso_b never
+        # logged in, so only the elevation events can say nobody was promoted.
+        assert _role_names(db, "sso_a") == {"user"}
         assert _elevation_events(db) == []
