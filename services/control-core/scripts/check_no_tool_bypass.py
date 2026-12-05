@@ -42,12 +42,6 @@ FORBIDDEN_PREFIXES = (
 # P0.5 TODO: 已登记的历史旁路（文件:行号 → 该行 import 的禁止模块）。修复后逐条删除。
 # 格式：键 "相对路径:lineno"，值是该行实际 import 的模块——两者同时对得上才豁免。
 KNOWN_DEBT = {
-    # 真实旁路：路由里直接实例化工具类并调 .execute()，只靠 HTTP desktop/read 权限把门。
-    # 改走 PolicyEngine / ToolGateway 需要 grant 与 lease，属独立工单，待出方案。
-    "apps/api_server/routes/desktop.py:122":  # list_windows: WindowManagerTool() 直 new
-        "packages.executor.tools.desktop_tools",
-    "apps/api_server/routes/desktop.py:145":  # take_screenshot: DesktopScreenshot() 直 new
-        "packages.executor.tools.desktop_tools",
     # 仅辅助：调用的是槽位读写的普通函数（capability_tools 的 list_slots / save_slot /
     # delete_slot），不执行工具；违反分层约定，待把辅助函数迁出 tools 模块。
     "apps/api_server/routes/system_config.py:273":  # list_slots

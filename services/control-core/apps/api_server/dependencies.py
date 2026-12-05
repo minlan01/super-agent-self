@@ -22,7 +22,7 @@ __all__ = [
     "get_db", "CommonQueryParams", "get_orchestrator", "get_provider_router",
     "get_current_user", "get_user_edition",
     "require_permission", "get_rbac_service",
-    "get_current_actor_scope",
+    "get_current_actor_scope", "get_execution_orchestrator",
 ]
 
 
@@ -40,6 +40,8 @@ class CommonQueryParams:
 
 _provider_router_instance: Any = None
 _orchestrator_instance: Any = None
+# Built inside get_orchestrator(), handed out by get_execution_orchestrator().
+_execution_orchestrator_instance = None
 
 
 def get_provider_router():
@@ -53,7 +55,7 @@ def get_provider_router():
 
 def get_orchestrator():
     """Singleton Orchestrator with all dependencies wired once."""
-    global _orchestrator_instance
+    global _orchestrator_instance, _execution_orchestrator_instance
     if _orchestrator_instance is not None:
         return _orchestrator_instance
 
@@ -86,6 +88,7 @@ def get_orchestrator():
         policy_engine=policy_engine,
         tool_lookup=registry,
     )
+    _execution_orchestrator_instance = execution_orchestrator
 
     executor = ExecutorService(
         tool_runner=tool_runner,
@@ -99,6 +102,16 @@ def get_orchestrator():
     set_sub_agent_runner(sub_agent_runner)
 
     return _orchestrator_instance
+
+
+def get_execution_orchestrator():
+    """Singleton ExecutionOrchestrator — the policy → grant → lease → invoke chain.
+
+    Built by ``get_orchestrator()`` (which also wires it into ExecutorService);
+    calling that first keeps the two singletons in lockstep.
+    """
+    get_orchestrator()
+    return _execution_orchestrator_instance
 
 
 # ── Auth dependency ───────────────────────────────────────────────────────

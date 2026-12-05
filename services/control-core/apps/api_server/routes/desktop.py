@@ -3,13 +3,26 @@
 import logging
 import threading
 import time
+import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
-from apps.api_server.dependencies import require_permission
-from packages.agent_core.schemas import TaskExecutionResponse
+from apps.api_server.dependencies import (
+    get_current_actor_scope,
+    get_db,
+    get_execution_orchestrator,
+    get_user_edition,
+    require_permission,
+)
+from packages.agent_core.schemas import AuditEventCreate, TaskExecutionResponse
+from packages.config import get_settings
+from packages.db.models import ApprovalRequestStatus, AuditEventType
+from packages.db.repositories.approval_request_repo import ApprovalRequestRepository
+from packages.db.repositories.audit_repo import AuditRepository
 
 logger = logging.getLogger(__name__)
 
@@ -112,27 +125,117 @@ async def file_system_operation(body: FileSystemRequest, request: Request) -> di
         return {"success": True, "data": {"path": body.path, "written": len(body.content)}}
 
 
+# Audit event per StepExecutionResult.status; awaiting_approval is recorded as
+# POLICY_REJECTED (see _run_desktop_tool) and any other status as a failure.
+_AUDIT_EVENT_BY_STATUS = {
+    "completed": AuditEventType.STEP_COMPLETED,
+    "rejected": AuditEventType.POLICY_REJECTED,
+}
+
+# The chain runs under synthetic ids, so nothing can ever resume the approval
+# request it created; pending, it would sit in the approval panel forever.
+_APPROVAL_UNRESUMABLE_DETAIL = (
+    "desktop endpoints cannot resume an approval; the request was rejected"
+)
+
+
+async def _run_desktop_tool(
+    *,
+    orch,
+    db: Session,
+    scope,
+    edition: str,
+    tool_name: str,
+    args: dict[str, Any],
+    failure_detail: str,
+) -> JSONResponse | dict[str, Any]:
+    """Run one desktop tool through ExecutionOrchestrator (policy → grant → lease → invoke).
+
+    The chain never records the caller, so the route writes the audit event
+    itself. A failed tool or a policy rejection is answered with a normal
+    response instead of an exception: the request-scoped session rolls back on
+    an unhandled exception, which would drop the audit row with the effect and
+    receipt rows.
+    """
+    # Synthetic ids: the chain reads neither tasks nor task_steps, and step_id
+    # must fit the 36-char column.
+    step_id = str(uuid.uuid4())
+    task_id = f"desktop-ui:{uuid.uuid4()}"
+
+    result = await orch.execute_step_async(
+        task_id=task_id,
+        step_id=step_id,
+        tool_name=tool_name,
+        args=args,
+        edition=edition,
+        tenant_id=scope.tenant_id,
+        requester_principal_id=scope.principal_id,
+        workspace_root=get_settings().workspace_root,
+        db=db,
+    )
+
+    event_type = _AUDIT_EVENT_BY_STATUS.get(result.status, AuditEventType.STEP_FAILED)
+    detail: dict[str, Any] = {
+        "tool_name": tool_name,
+        "source": "desktop-ui",
+        "desktop_task_id": task_id,
+        "args": args,
+        "error": result.error,
+        "approval_request_id": result.approval_request_id,
+    }
+    if result.status == "awaiting_approval":
+        # Fail closed: an approval bound to a synthetic step can never be
+        # resumed, so it is rejected here, in the same session.
+        event_type = AuditEventType.POLICY_REJECTED
+        detail["reason"] = _APPROVAL_UNRESUMABLE_DETAIL
+        ApprovalRequestRepository.update_status(
+            db, result.approval_request_id, ApprovalRequestStatus.REJECTED,
+        )
+
+    # audit_events.task_id is a foreign key to tasks and the synthetic id has
+    # no task row, so it travels in detail. The savepoint keeps a failing audit
+    # insert from rolling back the tool's effect and receipt rows.
+    try:
+        # With no earlier write, the savepoint is the outermost transaction; its
+        # release commits the audit row early. Harmless for now: no later writes.
+        with db.begin_nested():
+            AuditRepository.create(db, AuditEventCreate(
+                task_id=None, step_id=step_id, edition=edition,
+                event_type=event_type,
+                actor=scope.principal_id,
+                detail=detail,
+            ))
+    except Exception:
+        logger.exception("%s: audit event for step %s was not written", failure_detail, step_id)
+
+    if result.status == "completed":
+        return {"success": True, "data": result.output}
+    if result.status == "rejected":
+        return JSONResponse(status_code=403, content={"detail": result.error})
+    if result.status == "awaiting_approval":
+        return JSONResponse(status_code=403, content={"detail": _APPROVAL_UNRESUMABLE_DETAIL})
+    logger.warning("%s: %s", failure_detail, result.error)
+    return JSONResponse(status_code=500, content={"detail": failure_detail})
+
+
 @router.post(
     "/windows",
     response_model=TaskExecutionResponse,
     dependencies=[Depends(require_permission("desktop", "read"))],
 )
-async def list_windows(body: WindowRequest) -> dict[str, Any]:
+async def list_windows(
+    body: WindowRequest,
+    db: Session = Depends(get_db),
+    scope=Depends(get_current_actor_scope),
+    edition: str = Depends(get_user_edition),
+    orch=Depends(get_execution_orchestrator),
+) -> JSONResponse | dict[str, Any]:
     """List desktop windows."""
-    from packages.executor.tools.desktop_tools import WindowManagerTool
-
-    tool = WindowManagerTool()
-
-    class _Ctx:
-        workspace_root = "."
-
-    result = await tool.execute(body.model_dump(), _Ctx())
-
-    if not result.success:
-        logger.warning("Window list failed: %s", result.error)
-        raise HTTPException(status_code=500, detail="Window list failed")
-
-    return {"success": True, "data": result.output}
+    return await _run_desktop_tool(
+        orch=orch, db=db, scope=scope, edition=edition,
+        tool_name="desktop.windows", args=body.model_dump(),
+        failure_detail="Window list failed",
+    )
 
 
 @router.get(
@@ -140,21 +243,16 @@ async def list_windows(body: WindowRequest) -> dict[str, Any]:
     response_model=TaskExecutionResponse,
     dependencies=[Depends(require_permission("desktop", "read"))],
 )
-async def take_screenshot(window_id: str | None = None) -> dict[str, Any]:
+async def take_screenshot(
+    window_id: str | None = None,
+    db: Session = Depends(get_db),
+    scope=Depends(get_current_actor_scope),
+    edition: str = Depends(get_user_edition),
+    orch=Depends(get_execution_orchestrator),
+) -> JSONResponse | dict[str, Any]:
     """Take a desktop screenshot."""
-    from packages.executor.tools.desktop_tools import DesktopScreenshot
-
-    tool = DesktopScreenshot()
-
-    from packages.config import get_settings
-
-    class _Ctx:
-        workspace_root = get_settings().workspace_root
-
-    result = await tool.execute({"window_id": window_id}, _Ctx())
-
-    if not result.success:
-        logger.warning("Screenshot failed: %s", result.error)
-        raise HTTPException(status_code=500, detail="Screenshot failed")
-
-    return {"success": True, "data": result.output}
+    return await _run_desktop_tool(
+        orch=orch, db=db, scope=scope, edition=edition,
+        tool_name="desktop.screenshot", args={"window_id": window_id},
+        failure_detail="Screenshot failed",
+    )
