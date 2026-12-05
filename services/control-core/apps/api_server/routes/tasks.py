@@ -194,7 +194,7 @@ async def execute_task(task_id: str, db: Session = Depends(get_db)):
     orchestrator = get_orchestrator()
     edition = task.edition.value if hasattr(task.edition, "value") else task.edition
 
-    from packages.executor.tools.base import ExecutionContext
+    from packages.executor import ExecutionContext
     workspace_path.mkdir(parents=True, exist_ok=True)
     context = ExecutionContext(
         task_id=task_id,

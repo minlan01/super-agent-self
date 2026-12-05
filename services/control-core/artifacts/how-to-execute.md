@@ -127,7 +127,6 @@ python -m pytest `
 ```powershell
 python -m ruff check `
   apps\api_server\routes\tasks.py `
-  apps\personal_shell\executor.py `
   packages\executor\tools\_auto_import.py `
   packages\executor\tools\base.py `
   packages\executor\tools\bash_tool.py `

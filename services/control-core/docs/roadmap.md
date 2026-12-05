@@ -77,6 +77,7 @@
 - `apps/personal_shell/executor.py` — direct tool invocation from CLI/REPL
 - Policy check + edition gate + safety check before execution
 - Synthetic `ExecutionContext` for standalone tool runs
+- 2026-12-05 更新：`executor.py` 的直接执行路径（`execute_tool`）已删除，随后该文件整体移除；CLI / REPL 侧不再有直接执行工具的入口。路由里仍有 2 处已登记的真实旁路，见仓库根 `docs/security/threat-model-v1.md` 的 E-01。
 
 ### P2-D: Edition Context Middleware
 - `get_user_edition()` FastAPI dependency in `dependencies.py`
