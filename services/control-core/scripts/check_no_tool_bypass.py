@@ -48,13 +48,13 @@ KNOWN_DEBT = {
         "packages.executor.tools.desktop_tools",
     # 仅辅助：调用的是槽位读写的普通函数（capability_tools 的 list_slots / save_slot /
     # delete_slot），不执行工具；违反分层约定，待把辅助函数迁出 tools 模块。
-    "apps/api_server/routes/system_config.py:268":  # list_slots
+    "apps/api_server/routes/system_config.py:273":  # list_slots
         "packages.executor.tools.capability_tools",
-    "apps/api_server/routes/system_config.py:278":  # save_slot
+    "apps/api_server/routes/system_config.py:283":  # save_slot
         "packages.executor.tools.capability_tools",
-    "apps/api_server/routes/system_config.py:291":  # delete_slot
+    "apps/api_server/routes/system_config.py:296":  # delete_slot
         "packages.executor.tools.capability_tools",
-    "apps/api_server/routes/system_config.py:310":  # 生成路径：list_slots / save_slot
+    "apps/api_server/routes/system_config.py:315":  # 生成路径：list_slots / save_slot
         "packages.executor.tools.capability_tools",
 }
 

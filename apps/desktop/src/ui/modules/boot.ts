@@ -13,7 +13,7 @@ import { toggleWakeMode } from "./voice";
 import { toggleQuickMenu } from "./quick";
 import { setSpeakButtons, toggleAutoSpeak } from "./speak";
 import { toggleEstop } from "./task-actions";
-import { initSchedulePanel, loadScheduledList } from "./schedule";
+import { initSchedulePanel } from "./schedule";
 import { initTelegramPanel } from "./telegram";
 import { toggleNotificationPanel, refreshBadges } from "./notifications";
 import { initCapabilitiesPanel } from "./capabilities";
@@ -80,12 +80,8 @@ window.addEventListener("DOMContentLoaded", () => {
     showToast(`已切换到${state.currentMode === "chat" ? "对话" : "工作"}模式`, "info");
   });
 
-  // G3: heartbeat — ping on login to activate (it only starts when queried)
-  void sidecarRequest("GET", "/api/v1/system/heartbeat").catch(() => {});
-
-  // G4: scheduled tasks sidebar
+  // G4: scheduled tasks sidebar (list is loaded in enterApp, after login)
   initSchedulePanel();
-  void loadScheduledList();
 
   // G5: Telegram settings panel
   initTelegramPanel();

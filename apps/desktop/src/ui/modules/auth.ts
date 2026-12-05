@@ -78,6 +78,7 @@ export function enterApp(user: CurrentUser) {
   initSSE(user.id); // Start real-time kernel event stream
   void loadTaskHistory();
   void refreshBadges();
+  void sidecarRequest("GET", "/api/v1/system/heartbeat").catch(() => {}); // G3: ping on login to activate (it only starts when queried)
   void loadScheduledList(); // G4: refresh scheduled tasks on login
   void loadRecentConversation(user.id); // G7: restore last conversation
 }

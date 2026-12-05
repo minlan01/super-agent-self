@@ -14,11 +14,16 @@ import logging
 import os
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, ValidationError
 
+from apps.api_server.dependencies import require_admin, require_system_access
+
 logger = logging.getLogger(__name__)
-router = APIRouter()
+# Router-wide RBAC gate (GET → system:read, other methods → system:write; /estop
+# only needs a login — see require_system_access). The sandbox, autostart,
+# restore and shell writers add require_admin on top.
+router = APIRouter(dependencies=[Depends(require_system_access())])
 
 
 def _get_data_dir() -> str:
@@ -71,7 +76,7 @@ class SandboxUpdateRequest(BaseModel):
     paths: list[str] = Field(..., min_length=0, max_length=20)
 
 
-@router.post("/sandbox")
+@router.post("/sandbox", dependencies=[Depends(require_admin())])
 async def update_sandbox(body: SandboxUpdateRequest):
     """Update the sandbox whitelist."""
     from packages.security.sandbox_whitelist import SandboxWhitelist
@@ -165,7 +170,7 @@ async def daemon_status_endpoint():
     return {"success": True, "data": {**daemon_status(), "app_running": is_app_running()}}
 
 
-@router.post("/daemon")
+@router.post("/daemon", dependencies=[Depends(require_admin())])
 async def daemon_action(body: DaemonRequest):
     """Install/remove logon autostart. Installing is a user decision —
     the packaged app EXE is used when present, else the web-test server."""
@@ -682,7 +687,7 @@ class BackupRestoreRequest(BaseModel):
     file: str = Field(..., min_length=1, max_length=120)  # filename only, no paths
 
 
-@router.post("/backup/restore")
+@router.post("/backup/restore", dependencies=[Depends(require_admin())])
 async def backup_restore(body: BackupRestoreRequest):
     """P7: restore the DB from a backup (filename must be one from /backup).
 
@@ -734,7 +739,7 @@ class TerminalRequest(BaseModel):
     timeout: int = Field(30, ge=5, le=120)
 
 
-@router.post("/terminal")
+@router.post("/terminal", dependencies=[Depends(require_admin())])
 async def web_terminal(body: TerminalRequest):
     """N4: run a shell command and return output (for the web terminal panel)."""
     import time as _time

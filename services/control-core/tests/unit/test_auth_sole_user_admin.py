@@ -1,0 +1,172 @@
+"""The "only enabled account gets admin" rule of routes/auth.py, evaluated
+when an account registers and again when it logs in.
+
+``_ensure_rbac_role`` gives the admin role to a registering or logging-in user
+that has no admin role when it is the only enabled account; with several
+enabled accounts nothing is elevated. Driven through the real register and
+login routes on a bare app, the way tests/integration/test_rbac_integration.py
+drives login: REQUIRE_AUTH=1, the shared in-memory ``db`` with the seeded
+roles, ``get_db`` overridden.
+"""
+
+from __future__ import annotations
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from apps.api_server.dependencies import get_db
+from apps.api_server.routes.auth import router as auth_router
+from packages.auth.rbac import get_rbac_service
+from packages.config import clear_settings_cache
+from packages.db.models import AuditEvent, AuditEventType
+from packages.db.repositories.auth_repo import AuthRepository
+from packages.db.repositories.rbac_repo import RBACRepository
+
+REGISTER = "/api/v1/auth/register"
+LOGIN = "/api/v1/auth/login"
+PASSWORD = "sole-owner-pass-123"
+
+
+@pytest.fixture
+def auth_client(db, monkeypatch):
+    monkeypatch.setenv("REQUIRE_AUTH", "1")
+    clear_settings_cache()
+    # What startup does on a fresh install; the users table starts empty.
+    RBACRepository.seed_default_roles_and_permissions(db)
+    db.commit()
+
+    app = FastAPI()
+    app.include_router(auth_router, prefix="/api/v1/auth")
+
+    def _override_get_db():
+        yield db
+
+    app.dependency_overrides[get_db] = _override_get_db
+    yield TestClient(app), db
+    app.dependency_overrides.clear()
+    # No Settings built for this fixture outlives it.
+    clear_settings_cache()
+
+
+def _register(client, username):
+    resp = client.post(REGISTER, json={"username": username, "password": PASSWORD})
+    assert resp.status_code == 201, resp.text
+
+
+def _login(client, username):
+    resp = client.post(LOGIN, json={"username": username, "password": PASSWORD})
+    assert resp.status_code == 200, resp.text
+    return resp.json()["data"]["token"]
+
+
+def _role_names(db, username):
+    """Names of the RBAC roles bound to the user (not the legacy User.role)."""
+    user = AuthRepository.get_by_username(db, username)
+    return {role.name for role in RBACRepository.get_user_roles(db, user.id)}
+
+
+class TestSoleEnabledUserGetsAdmin:
+    def test_first_registered_user_is_admin_after_login(self, auth_client):
+        client, db = auth_client
+        _register(client, "owner")
+        _login(client, "owner")
+        assert _role_names(db, "owner") == {"user", "admin"}
+
+    def test_second_user_stays_plain_and_the_first_keeps_its_roles(self, auth_client):
+        client, db = auth_client
+        _register(client, "owner")
+        _login(client, "owner")
+        roles_before = _role_names(db, "owner")
+        assert roles_before == {"user", "admin"}
+
+        _register(client, "helper")
+        _login(client, "helper")
+
+        assert _role_names(db, "helper") == {"user"}
+        assert _role_names(db, "owner") == roles_before
+
+    def test_second_user_is_promoted_once_the_first_is_disabled(self, auth_client):
+        client, db = auth_client
+        _register(client, "owner")
+        _login(client, "owner")
+        _register(client, "helper")
+        assert _role_names(db, "helper") == {"user"}
+
+        # The permission cache now holds the helper's pre-admin answer.
+        rbac = get_rbac_service()
+        helper_id = AuthRepository.get_by_username(db, "helper").id
+        assert rbac.check_permission(db, helper_id, "system", "read") is False
+
+        owner = AuthRepository.get_by_username(db, "owner")
+        owner.is_active = False
+        db.commit()
+        _login(client, "helper")
+
+        assert _role_names(db, "helper") == {"user", "admin"}
+        # The login dropped the cached pre-admin permissions as well.
+        assert rbac.check_permission(db, helper_id, "system", "admin") is True
+
+    def test_two_enabled_users_are_never_elevated(self, auth_client):
+        client, db = auth_client
+        # Two accounts from before the rule existed: no RBAC row yet.
+        for username in ("legacy_a", "legacy_b"):
+            AuthRepository.create_user(db, username=username, password=PASSWORD)
+        db.commit()
+
+        for username in ("legacy_a", "legacy_b", "legacy_a"):
+            _login(client, username)
+
+        assert _role_names(db, "legacy_a") == {"user"}
+        assert _role_names(db, "legacy_b") == {"user"}
+
+
+# ── The elevation leaves a trace ──────────────────────────────────────────
+
+
+def _elevation_events(db):
+    """The ROLE_ASSIGNED audit events written by the sole-user rule.
+
+    A manual assignment (routes/rbac.py) writes the same event type; the
+    ``reason`` key tells the automatic one apart.
+    """
+    return [
+        event
+        for event in db.scalars(
+            select(AuditEvent).where(AuditEvent.event_type == AuditEventType.ROLE_ASSIGNED)
+        )
+        if (event.detail or {}).get("reason") == "sole_enabled_user"
+    ]
+
+
+class TestSoleUserElevationIsAudited:
+    def test_elevation_writes_one_role_assigned_event(self, auth_client):
+        client, db = auth_client
+        _register(client, "owner")
+        _login(client, "owner")
+        owner = AuthRepository.get_by_username(db, "owner")
+        admin_role = RBACRepository.get_role_by_name(db, "admin")
+
+        events = _elevation_events(db)
+        assert len(events) == 1
+        assert events[0].actor == owner.id
+        assert events[0].detail == {
+            "user_id": owner.id,
+            "role_ids": [admin_role.id],
+            "reason": "sole_enabled_user",
+        }
+
+        # A second login of the now-admin owner elevates nothing: no second event.
+        _login(client, "owner")
+        assert len(_elevation_events(db)) == 1
+
+    def test_no_elevation_no_event(self, auth_client):
+        client, db = auth_client
+        for username in ("legacy_a", "legacy_b"):
+            AuthRepository.create_user(db, username=username, password=PASSWORD)
+        db.commit()
+        for username in ("legacy_a", "legacy_b", "legacy_a"):
+            _login(client, username)
+
+        assert _elevation_events(db) == []

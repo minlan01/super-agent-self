@@ -111,7 +111,7 @@ def _resolve_current_user(
 ) -> User | None:
     """Internal dependency that resolves the authenticated User.
 
-    When ``REQUIRE_AUTH=false`` (the default), returns a default admin user
+    When ``REQUIRE_AUTH=false`` (not the default), returns a default admin user
     so all existing endpoints remain backward-compatible without tokens.
 
     When ``REQUIRE_AUTH=true``, validates the Bearer token from the
@@ -322,3 +322,52 @@ def require_admin():
     Replaces the ad-hoc _require_admin functions in admin.py and marketplace.py.
     """
     return require_permission("system", "admin")
+
+
+def require_system_access():
+    """Router-level gate for the ``system_config`` router.
+
+    Two rules:
+
+    1. ``/estop`` (GET and POST): only "logged in and account not disabled"
+       — no RBAC check, so the emergency stop stays reachable for any account.
+       The exception is keyed on the route *template*, never on the request
+       path: ``/rollouts/estop`` is ``/rollouts/{task_id}`` whose parameter
+       happens to be "estop" and takes rule 2 like any other call. Without a
+       resolved route the exception does not apply either (fail-closed).
+    2. Every other route: GET / HEAD / OPTIONS need ``system:read``, any other
+       method needs ``system:write``.
+
+    Rule 2 calls the dependency built by :func:`require_permission` directly;
+    rule 1 keeps its 401 / 403 responses but skips the permission check. So the
+    ``REQUIRE_AUTH=false`` shortcut behaves the same as on the other routers.
+
+    Usage::
+
+        router = APIRouter(dependencies=[Depends(require_system_access())])
+    """
+    from fastapi import HTTPException
+
+    _check_read = require_permission("system", "read")
+    _check_write = require_permission("system", "write")
+
+    async def _check_system_access(
+        request: Request,
+        user: User | None = Depends(_resolve_current_user),
+        db: Session = Depends(get_db),
+    ) -> User:
+        # scope["route"].path is the route template ("/estop", "/backup/{name}");
+        # request.url.path would let "/backup/estop" through as well.
+        route_template = getattr(request.scope.get("route"), "path", "")
+        if route_template == "/estop":
+            if user is None:
+                raise HTTPException(status_code=401, detail="Authentication required")
+            if get_settings().security.require_auth and not user.is_active:
+                raise HTTPException(status_code=403, detail="Account is disabled")
+            return user
+
+        if request.method in ("GET", "HEAD", "OPTIONS"):
+            return await _check_read(user=user, db=db)
+        return await _check_write(user=user, db=db)
+
+    return _check_system_access

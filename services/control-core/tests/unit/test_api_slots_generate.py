@@ -83,13 +83,43 @@ def llm(monkeypatch):
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
     # The real router on a bare app (same pattern as the other route tests):
     # main.py only mounts system_config under the desktop route registry,
     # which is picked at import time, so going through the full app would make
     # these tests depend on the import order of the session.
     app = FastAPI()
     app.include_router(system_config.router, prefix="/api/v1/system")
+
+    # The router carries the require_system_access gate (system:write for these
+    # POSTs). Same pairing as tests/unit/test_backup_restore.py: a synthetic
+    # admin, no DB and require_auth off — these tests are about the slot
+    # logic, not about RBAC.
+    from apps.api_server.dependencies import _resolve_current_user
+    from apps.api_server.dependencies import get_db as _get_db_dep
+    from packages.config import SecuritySettings, Settings
+    from packages.db.models import User, UserRole
+
+    def _mock_get_db():
+        yield None
+
+    app.dependency_overrides[_get_db_dep] = _mock_get_db
+
+    fake_user = User(
+        id="test-admin",
+        username="admin",
+        email=None,
+        hashed_password="",
+        role=UserRole.ADMIN,
+        is_active=True,
+    )
+
+    def _mock_current_user():
+        return fake_user
+
+    app.dependency_overrides[_resolve_current_user] = _mock_current_user
+    fake_settings = Settings(security=SecuritySettings(require_auth=False))
+    monkeypatch.setattr(dependencies, "get_settings", lambda: fake_settings)
     return TestClient(app)
 
 

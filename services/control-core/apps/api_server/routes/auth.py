@@ -6,6 +6,7 @@ import time
 import threading
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from apps.api_server.dependencies import get_current_user, get_db
@@ -48,23 +49,49 @@ def _ensure_rbac_role(db: Session, user: User) -> None:
     from packages.auth.rbac import get_rbac_service
     from packages.db.repositories.rbac_repo import RBACRepository
 
-    if RBACRepository.get_user_roles(db, user.id):
+    roles = RBACRepository.get_user_roles(db, user.id)
+    if not roles:
+        # Startup normally seeds these rows. The fallback keeps registration safe
+        # when an operator creates a user during a minimal/isolated bootstrap.
+        get_rbac_service().seed_if_empty(db)
+        role_name = "admin" if getattr(user.role, "value", user.role) == "admin" else None
+        if role_name:
+            role = RBACRepository.get_role_by_name(db, role_name)
+            assignment = (
+                RBACRepository.assign_role_to_user(db, user_id=user.id, role_id=role.id)
+                if role
+                else None
+            )
+        else:
+            assignment = RBACRepository.assign_default_role(db, user.id)
+        if assignment is None:
+            raise RuntimeError("default RBAC role is not available")
+        roles = RBACRepository.get_user_roles(db, user.id)
+
+    # Single-user desktop product rule: the only enabled account is the machine's
+    # owner, so it gets the admin role even though registration only granted the
+    # default one. With several enabled accounts nothing is elevated automatically.
+    # The grant is permanent — a later enabled account does not demote the owner —
+    # and leaves a ROLE_ASSIGNED audit event, like a manual assignment does.
+    if not user.is_active or any(role.name == "admin" for role in roles):
         return
-    # Startup normally seeds these rows. The fallback keeps registration safe
-    # when an operator creates a user during a minimal/isolated bootstrap.
-    get_rbac_service().seed_if_empty(db)
-    role_name = "admin" if getattr(user.role, "value", user.role) == "admin" else None
-    if role_name:
-        role = RBACRepository.get_role_by_name(db, role_name)
-        assignment = (
-            RBACRepository.assign_role_to_user(db, user_id=user.id, role_id=role.id)
-            if role
-            else None
-        )
-    else:
-        assignment = RBACRepository.assign_default_role(db, user.id)
-    if assignment is None:
-        raise RuntimeError("default RBAC role is not available")
+    active_users = db.scalar(select(func.count()).select_from(User).where(User.is_active.is_(True)))
+    if active_users != 1:
+        return
+    admin_role = RBACRepository.get_role_by_name(db, "admin")
+    if admin_role is not None:
+        RBACRepository.assign_role_to_user(db, user_id=user.id, role_id=admin_role.id)
+        AuditRepository.create(db, AuditEventCreate(
+            event_type=AuditEventType.ROLE_ASSIGNED,
+            actor=user.id,
+            detail={
+                "user_id": user.id,
+                "role_ids": [admin_role.id],
+                "reason": "sole_enabled_user",
+            },
+        ))
+        # Else the 300s permission cache keeps answering with the pre-admin permissions.
+        get_rbac_service().invalidate_user_cache(user.id)
 
 
 def _cleanup_failed_login_store() -> None:

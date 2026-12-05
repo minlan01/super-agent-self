@@ -13,11 +13,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from apps.api_server.dependencies import require_permission
 from packages.kernel.event_bus import Event, EventType, get_event_bus
 from packages.kernel.turn import TurnStatus, get_turn_manager
 
 logger = logging.getLogger(__name__)
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_permission("chat", "read"))])
 
 
 # ── SSE Event Stream ────────────────────────────────────────────────
@@ -64,7 +65,7 @@ async def list_turns(session_id: str):
     }
 
 
-@router.post("/turns/{turn_id}/cancel")
+@router.post("/turns/{turn_id}/cancel", dependencies=[Depends(require_permission("chat", "write"))])
 async def cancel_turn(turn_id: str):
     """Cancel a running or paused turn."""
     mgr = get_turn_manager()
@@ -74,7 +75,7 @@ async def cancel_turn(turn_id: str):
     return {"cancelled": True, "turn_id": turn_id}
 
 
-@router.post("/turns/{turn_id}/resume")
+@router.post("/turns/{turn_id}/resume", dependencies=[Depends(require_permission("chat", "write"))])
 async def resume_turn(turn_id: str):
     """Resume a paused turn (e.g., after approval)."""
     mgr = get_turn_manager()
@@ -84,7 +85,7 @@ async def resume_turn(turn_id: str):
     return {"resumed": True, "turn_id": turn_id}
 
 
-@router.post("/turns/{turn_id}/fork")
+@router.post("/turns/{turn_id}/fork", dependencies=[Depends(require_permission("chat", "write"))])
 async def fork_turn(turn_id: str):
     """Fork a turn — create a new turn with same input but fresh context."""
     mgr = get_turn_manager()
