@@ -1,15 +1,18 @@
 """Unit tests for Policy Engine — ToolRegistry, risk_rules, TokenIssuer, PolicyEngine."""
 
+import asyncio
 import json
 import time
 from unittest.mock import patch
 
 import pytest
+import structlog
 
 from packages.policy import risk_rules
 from packages.policy.capability_token import TokenIssuer
 from packages.policy.policy_engine import PolicyEngine, PolicyResult
 from packages.policy.tool_registry import ToolRegistry
+from packages.policy.unified_registry import UnifiedToolRegistry
 
 # ── ToolRegistry tests ─────────────────────────────────────────────────────
 
@@ -177,7 +180,9 @@ class TestRiskRules:
         assert ok is True
 
     def test_check_path_in_workspace_inside_workspace(self):
-        ok, reason = risk_rules.check_path_in_workspace("/home/user/workspace/file.txt", "/home/user/workspace")
+        ok, reason = risk_rules.check_path_in_workspace(
+            "/home/user/workspace/file.txt", "/home/user/workspace"
+        )
         assert ok is True
 
     def test_check_args_hash_match(self):
@@ -419,3 +424,101 @@ class TestPolicyEngine:
         assert result.allowed is True
         assert result.token is None
         assert result.requires_approval is False
+
+
+@pytest.mark.unit
+class TestPolicyEngineStep0CheckFn:
+    """Step-0 hardening: a buggy check_fn fails closed, and a step-0
+    rejection carries the tool's own risk_level (not the dataclass default)."""
+
+    def test_exploding_check_fn_rejects_cleanly(self):
+        class _ExplodingTool:
+            risk_level = "medium"
+
+            @staticmethod
+            def check_fn(args):
+                raise RuntimeError("boom")
+
+        class _Registry:
+            def get_tool(self, tool_name):
+                return _ExplodingTool()
+
+        engine = PolicyEngine(
+            _Registry(), TokenIssuer("test-secret"), config_path="configs/policy.yaml"
+        )
+        result = engine.check("task-1", "step-1", "any.tool", {})
+        assert result.allowed is False
+        assert result.reason.startswith("Tool check_fn rejected: check_fn error:")
+        assert "RuntimeError" in result.reason
+        assert result.risk_level == "medium"
+        assert result.token is None
+        assert result.requires_approval is False
+
+    def test_exploding_check_fn_logs_warning(self):
+        # the swallow itself is pinned above — this pins the one warning
+        # trail it leaves behind (structlog writes directly; caplog,
+        # which hooks stdlib logging, cannot see these records)
+        class _ExplodingTool:
+            risk_level = "low"
+
+            @staticmethod
+            def check_fn(args):
+                raise RuntimeError("boom")
+
+        class _Registry:
+            def get_tool(self, tool_name):
+                return _ExplodingTool()
+
+        engine = PolicyEngine(
+            _Registry(), TokenIssuer("test-secret"), config_path="configs/policy.yaml"
+        )
+        with structlog.testing.capture_logs() as cap_logs:
+            result = engine.check("task-1", "step-1", "any.tool", {})
+        assert result.allowed is False
+        assert len(cap_logs) == 1
+        record = cap_logs[0]
+        assert record["log_level"] == "warning"
+        assert "check_fn raised" in record["event"]
+        assert record["exc_info"]
+
+    def test_step0_rejection_carries_tool_risk_level(self):
+        # importing the tool module performs the code registration (carrying
+        # check_fn) on the shared singleton.  finalize() is deliberately NOT
+        # called here: on a registry without code registrations it registers
+        # YAML placeholders whose params_schema shadows the code schemas and
+        # breaks tests/unit/test_tool_schema_required_order.py.
+        from packages.executor.tools import file_tools  # noqa: F401
+
+        reg = UnifiedToolRegistry.get_instance()
+        engine = PolicyEngine(
+            reg, TokenIssuer("test-secret"), config_path="configs/policy.yaml"
+        )
+        result = engine.check("task-1", "step-1", "file.delete", {"path": "../x"})
+        assert result.allowed is False
+        assert result.risk_level == "high"
+        # distinguishable from the approval path (same allowed/risk_level
+        # shape): a step-0 rejection carries a check_fn reason and never
+        # hands off to approval
+        assert result.reason.startswith("Tool check_fn rejected:")
+        assert result.requires_approval is False
+
+    def test_cancelled_error_from_check_fn_propagates(self):
+        # asyncio.CancelledError is a BaseException: swallowing it here would
+        # eat task cancellation — it must propagate untouched (pytest.raises
+        # pins that it is NOT converted into a clean rejection)
+        class _CancelledTool:
+            risk_level = "low"
+
+            @staticmethod
+            def check_fn(args):
+                raise asyncio.CancelledError()
+
+        class _Registry:
+            def get_tool(self, tool_name):
+                return _CancelledTool()
+
+        engine = PolicyEngine(
+            _Registry(), TokenIssuer("test-secret"), config_path="configs/policy.yaml"
+        )
+        with pytest.raises(asyncio.CancelledError):
+            engine.check("task-1", "step-1", "any.tool", {})

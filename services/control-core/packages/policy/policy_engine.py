@@ -82,7 +82,15 @@ class PolicyEngine:
             levels = ["high"]
         self.require_approval_risk_levels = levels
 
-    def check(self, task_id: str, step_id: str, tool_name: str, args: dict[str, Any], edition: str = "enterprise", tenant_id: str = "default") -> PolicyResult:
+    def check(
+        self,
+        task_id: str,
+        step_id: str,
+        tool_name: str,
+        args: dict[str, Any],
+        edition: str = "enterprise",
+        tenant_id: str = "default",
+    ) -> PolicyResult:
         """Run all policy checks for a tool execution step.
 
         Checks:
@@ -98,9 +106,21 @@ class PolicyEngine:
         # Check 0: tool-level check_fn (from decorator registration)
         tool = self.tool_registry.get_tool(tool_name)
         if tool is not None and hasattr(tool, "check_fn") and tool.check_fn is not None:
-            ok, reason = tool.check_fn(args)
+            try:
+                ok, reason = tool.check_fn(args)
+            except Exception as exc:
+                # a buggy check_fn must fail closed here, not surface as a 500
+                logger.warning(
+                    "Policy: check_fn raised for %s: %s",
+                    tool_name, type(exc).__name__, exc_info=True,
+                )
+                ok, reason = False, f"check_fn error: {type(exc).__name__}"
             if not ok:
-                return PolicyResult(allowed=False, reason=f"Tool check_fn rejected: {reason}")
+                return PolicyResult(
+                    allowed=False,
+                    reason=f"Tool check_fn rejected: {reason}",
+                    risk_level=tool.risk_level,
+                )
 
         # Check 1: Tool is registered
         if tool is None:
@@ -117,7 +137,10 @@ class PolicyEngine:
 
         # Check 4: Edition check
         if not self.tool_registry.is_available_for_edition(tool_name, edition):
-            return PolicyResult(allowed=False, reason=f"Tool '{tool_name}' not available for edition '{edition}'")
+            return PolicyResult(
+                allowed=False,
+                reason=f"Tool '{tool_name}' not available for edition '{edition}'",
+            )
 
         # Check 5: Risk level
         ok, reason = risk_rules.check_risk_level(tool.risk_level, self.max_allowed_risk)
@@ -165,7 +188,10 @@ class PolicyEngine:
                 allowed=False,   # NOT executable yet
                 risk_level=tool.risk_level,
                 requires_approval=True,
-                reason=f"Tool '{tool_name}' (risk={tool.risk_level}) requires approval before execution",
+                reason=(
+                    f"Tool '{tool_name}' (risk={tool.risk_level}) "
+                    "requires approval before execution"
+                ),
             )
 
         # Low/medium risk: issue token immediately
@@ -198,7 +224,9 @@ class PolicyEngine:
         if category == "file":
             path_key = "path" if "path" in args else "output_path"
             if path_key in args:
-                ok, reason = risk_rules.check_forbidden_path(args[path_key], self.forbidden_path_prefixes)
+                ok, reason = risk_rules.check_forbidden_path(
+                    args[path_key], self.forbidden_path_prefixes
+                )
                 if not ok:
                     return PolicyResult(allowed=False, reason=reason)
 
