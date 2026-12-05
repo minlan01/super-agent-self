@@ -86,7 +86,9 @@ This creates the `data/` directory and all 8 database tables.
 python scripts/run_api.py
 ```
 
-The server starts at `http://0.0.0.0:8000` with hot-reload enabled.
+The server starts at `http://127.0.0.1:8000` with hot-reload enabled; set `ZCODE_API_HOST` to listen externally.
+
+`run_api.py` listens on `127.0.0.1` by default; set `ZCODE_API_HOST` (for example `0.0.0.0`) to listen externally, and using the `desktop` route profile (`ZCODE_API_PROFILE=desktop`) requires explicitly setting `ZCODE_ALLOW_UNGATED_DESKTOP=1`.
 
 Verify it is running:
 
@@ -231,6 +233,8 @@ providers:
 ```bash
 python scripts/run_api.py
 ```
+
+`run_api.py` listens on `127.0.0.1` by default (set `ZCODE_API_HOST` to listen externally); using the `desktop` route profile requires explicitly setting `ZCODE_ALLOW_UNGATED_DESKTOP=1`.
 
 ## Production Checklist
 

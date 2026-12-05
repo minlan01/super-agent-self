@@ -112,6 +112,8 @@ python scripts/run_api.py
 cd apps/enterprise_admin_web && npm install && npm run dev
 ```
 
+`scripts/run_api.py` 默认只监听 `127.0.0.1`，需要对外监听时用 `ZCODE_API_HOST` 指定（如 `ZCODE_API_HOST=0.0.0.0`）；使用 desktop 路由表（`ZCODE_API_PROFILE=desktop`）需要显式设置 `ZCODE_ALLOW_UNGATED_DESKTOP=1`。
+
 ## 项目目录
 
 ```
