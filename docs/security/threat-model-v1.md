@@ -83,7 +83,7 @@
 
 | ID | 威胁 | 资产 | 现有缓解 | 残余风险 | 处置阶段 |
 |---|---|---|---|---|---|
-| E-01 | Tool 旁路执行 | Tool 网关 | P0.4 import-linter + check_no_tool_bypass.py | 4 处历史债务待 P0.5/P1 清 | P1 |
+| E-01 | Tool 旁路执行 | Tool 网关 | P0.4 import-linter + check_no_tool_bypass.py | 3 处历史债务待 P0.5/P1 清 | P1 |
 | E-02 | 高风险工具绕过审批 | Policy | P0.5 token withhold（已完成） | — | ✅ P0 |
 | E-03 | 容器逃逸 | Sandbox | P2 Job Object + seccomp（ADR-008） | 未实现 | P2 |
 | E-04 | RBAC 越权 | 权限 | 4 角色 52 权限 RBAC | 请求体含可伪造 user_id（G） | P1 |

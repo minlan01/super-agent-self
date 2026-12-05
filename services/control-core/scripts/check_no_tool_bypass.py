@@ -10,7 +10,7 @@ import-linter 的 forbidden 契约会把 dependencies→orchestrator→tools/bas
     python scripts/check_no_tool_bypass.py
 退出码：0 = 通过（无新增旁路），1 = 发现违规
 
-P0.4：已登记的 4 处历史旁路在 KNOWN_DEBT 里，作为豁免。
+P0.4：已登记的 3 处历史旁路在 KNOWN_DEBT 里，作为豁免。
 P0.5 修复后逐条从 KNOWN_DEBT 删除，最终本脚本零豁免。
 """
 
@@ -40,7 +40,6 @@ KNOWN_DEBT = {
     "apps/api_server/routes/desktop.py:103",   # WindowManagerTool() 直 new
     "apps/api_server/routes/desktop.py:122",   # DesktopScreenshot() 直 new
     "apps/api_server/routes/tasks.py:131",     # ExecutionContext 直接 import
-    "apps/personal_shell/executor.py:31",      # CLI 简化路径
 }
 
 

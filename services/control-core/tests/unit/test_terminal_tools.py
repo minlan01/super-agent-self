@@ -9,7 +9,6 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from apps.personal_shell.executor import execute_tool
 from packages.db.models import Base, EffectClassDB, ReceiptStatusDB
 from packages.db.session import Base as AppBase
 from packages.execution.effect_journal import EffectJournal
@@ -180,13 +179,6 @@ def test_all_terminal_tools_are_registered_and_gateway_only() -> None:
         assert registration.params_schema is not None
         properties = registration.params_schema.get("properties", {})
         assert not {"owner_principal_id", "workspace_id"}.intersection(properties)
-
-
-def test_personal_shell_rejects_terminal_direct_execution() -> None:
-    for name in TERMINAL_TOOL_NAMES:
-        result = execute_tool(name, {})
-        assert result["success"] is False
-        assert "audited ToolGateway" in result["error"]
 
 
 @pytest.mark.asyncio
