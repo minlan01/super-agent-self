@@ -310,8 +310,10 @@ async def sso_login(redirect_to: str = "/"):
 async def _process_sso_login(code: str, state: str | None, db: Session):
     """Shared SSO login logic: exchange code, find/create user, issue token.
 
-    Returns ``(user, is_new_user, token)`` on success.
-    Raises ``ValueError`` on SSO validation failures.
+    Returns ``(user, is_new_user, token, state_data)`` on success.
+    Raises ``ValueError`` on SSO validation failures, ``HTTPException`` 400
+    when SSO is not configured and ``HTTPException`` 403 when the user is
+    disabled.
     """
     sso = await get_sso_service()
     if not sso.is_enabled:
@@ -323,8 +325,12 @@ async def _process_sso_login(code: str, state: str | None, db: Session):
 
     user, is_new_user = sso.find_or_create_user(db, user_info)
     db.flush()
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="Account is disabled")
+
     # Runs for existing users too: the sole enabled account is elevated on
-    # every SSO login; users already holding admin or disabled are left as-is.
+    # every SSO login; users already holding admin are left as-is. Disabled
+    # users are rejected above and never reach this point.
     _ensure_rbac_role(db, user)
 
     AuditRepository.create(db, AuditEventCreate(
@@ -359,6 +365,8 @@ async def sso_callback(code: str, state: str | None = None, db: Session = Depend
     except ValueError as e:
         logger.warning("SSO callback validation error: %s", e)
         raise HTTPException(status_code=400, detail="SSO callback validation failed")
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("SSO callback error: %s", e)
         raise HTTPException(status_code=500, detail="SSO authentication failed")
@@ -400,6 +408,8 @@ async def sso_callback_api(body: SSOCallbackRequest, db: Session = Depends(get_d
     except ValueError as e:
         logger.warning("SSO API callback validation error: %s", e)
         raise HTTPException(status_code=400, detail="SSO callback validation failed")
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("SSO callback API error: %s", e)
         raise HTTPException(status_code=500, detail="SSO authentication failed")

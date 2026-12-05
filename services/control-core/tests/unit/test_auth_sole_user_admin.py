@@ -21,7 +21,7 @@ from apps.api_server.routes.auth import router as auth_router
 from packages.auth.rbac import get_rbac_service
 from packages.auth.sso import SSOConfig, SSOService
 from packages.config import clear_settings_cache
-from packages.db.models import AuditEvent, AuditEventType
+from packages.db.models import AuditEvent, AuditEventType, User
 from packages.db.repositories.auth_repo import AuthRepository
 from packages.db.repositories.rbac_repo import RBACRepository
 
@@ -69,7 +69,7 @@ def _role_names(db, username):
     return {role.name for role in RBACRepository.get_user_roles(db, user.id)}
 
 
-def _sso_login(client, monkeypatch, sso_id):
+def _sso_login(client, monkeypatch, sso_id, method="get"):
     """Log an existing user in through the real SSO callback route with a
     stubbed IdP: the service is a real SSOService (enabled, JIT provisioning
     on) so ``find_or_create_user`` runs its real matching — only
@@ -96,6 +96,8 @@ def _sso_login(client, monkeypatch, sso_id):
         return service
 
     monkeypatch.setattr("apps.api_server.routes.auth.get_sso_service", _fake_get_sso_service)
+    if method == "post":
+        return client.post(SSO_CALLBACK, json={"code": "stub-code", "state": "stub-state"})
     return client.get(f"{SSO_CALLBACK}?code=stub-code&state=stub-state", follow_redirects=False)
 
 
@@ -243,3 +245,92 @@ class TestSoleUserRuleOnSSOLogin:
         # logged in, so only the elevation events can say nobody was promoted.
         assert _role_names(db, "sso_a") == {"user"}
         assert _elevation_events(db) == []
+
+    def test_disabled_existing_user_sso_login_gets_403(self, auth_client, monkeypatch):
+        client, db = auth_client
+        user = AuthRepository.create_user(db, username="sso_disabled", password=PASSWORD)
+        user.sso_id = "sso-disabled-1"
+        user.is_active = False
+        db.commit()
+        users_before = len(db.scalars(select(User)).all())
+
+        resp = _sso_login(client, monkeypatch, "sso-disabled-1")
+
+        assert resp.status_code == 403, resp.text
+        assert resp.json()["detail"] == "Account is disabled"
+        assert "token" not in resp.json()
+        assert _elevation_events(db) == []
+        # the rejection happens before any audit trail or provisioning: no
+        # SSO_LOGIN / SSO_USER_CREATED / ROLE_ASSIGNED rows, no new user
+        rejected_types = {
+            AuditEventType.SSO_LOGIN,
+            AuditEventType.SSO_USER_CREATED,
+            AuditEventType.ROLE_ASSIGNED,
+        }
+        assert db.scalars(
+            select(AuditEvent).where(AuditEvent.event_type.in_(rejected_types))
+        ).all() == []
+        assert len(db.scalars(select(User)).all()) == users_before
+
+    def test_disabled_user_post_callback_gets_403(self, auth_client, monkeypatch):
+        """Same disabled account over POST /sso/callback: the 403 must survive
+        the route's except-chain instead of being swallowed into a 500."""
+        client, db = auth_client
+        user = AuthRepository.create_user(
+            db, username="sso_disabled_post", password=PASSWORD
+        )
+        user.sso_id = "sso-disabled-post-1"
+        user.is_active = False
+        db.commit()
+
+        resp = _sso_login(client, monkeypatch, "sso-disabled-post-1", method="post")
+
+        assert resp.status_code == 403, resp.text
+        assert resp.json()["detail"] == "Account is disabled"
+        assert "token" not in resp.json()
+
+    def test_new_sso_user_still_logs_in(self, auth_client, monkeypatch):
+        client, db = auth_client
+        # A bystander enabled account keeps the newcomer below the sole-user
+        # rule, so the assertion stays on the plain provisioning path.
+        AuthRepository.create_user(db, username="sso_bystander", password=PASSWORD)
+        db.commit()
+
+        resp = _sso_login(client, monkeypatch, "sso-new-1")
+
+        assert resp.status_code == 307, resp.text
+        assert _role_names(db, "sso-new-1") == {"user"}
+        assert _elevation_events(db) == []
+
+
+class TestSSOCallbackNotConfigured:
+    """SSO switched off: the callback must answer 400 ("SSO is not
+    configured") on both GET and POST — not fall through to the catch-all
+    500."""
+
+    @pytest.mark.parametrize("method", ["get", "post"])
+    def test_sso_not_enabled_callback_gets_400(self, auth_client, monkeypatch, method):
+        client, _ = auth_client
+        config = SSOConfig()
+        config._loaded = True
+        config.enabled = False
+        service = SSOService(config)
+
+        async def _fake_get_sso_service():
+            return service
+
+        monkeypatch.setattr(
+            "apps.api_server.routes.auth.get_sso_service", _fake_get_sso_service
+        )
+
+        if method == "post":
+            resp = client.post(
+                SSO_CALLBACK, json={"code": "stub-code", "state": "stub-state"}
+            )
+        else:
+            resp = client.get(
+                f"{SSO_CALLBACK}?code=stub-code&state=stub-state", follow_redirects=False
+            )
+
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["detail"] == "SSO is not configured"
