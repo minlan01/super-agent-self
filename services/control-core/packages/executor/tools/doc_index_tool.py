@@ -275,10 +275,34 @@ class DocSearchTool(ToolBase):
         return ToolResult(success=True, output="\n".join(lines))
 
 
+def _doc_index_check_fn(args: dict[str, Any]) -> tuple[bool, str]:
+    """Pre-execution parameter check for doc.index.
+
+    Shape only (check_fn gets no context): the workspace/sandbox-whitelist
+    containment stays in execute().  Here we reject non-strings, empty
+    paths, UNC forms, control characters, and runaway length — unlike
+    file.delete, an absolute path is legitimate here (workspace roots are
+    absolute).
+    """
+    path = args.get("path")
+    if not isinstance(path, str):
+        return False, "path must be a string"
+    if not path.strip():
+        return False, "path is required"
+    if len(path) > 1024:
+        return False, "path is too long (max 1024 characters)"
+    if path.startswith("\\\\") or path.startswith("//"):
+        return False, "UNC paths are not allowed"
+    if any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in path):
+        return False, "path must not contain control characters"
+    return True, ""
+
+
 @tool_registry.register(
     category="memory",
     risk_level="high",
     emoji="🗂",
+    check_fn=_doc_index_check_fn,
     params_schema={
         "type": "object",
         "properties": {

@@ -25,9 +25,12 @@ MAX_ACTIONS_PER_EXECUTION = 10
 _MAX_TEXT_LENGTH = 500
 
 
+_SELECTOR_KEYS = ("automation_id", "control_type", "name", "class_name")
+
+
 def _selectors(args: dict[str, Any]) -> dict[str, str | None]:
     result: dict[str, str | None] = {}
-    for key in ("automation_id", "control_type", "name", "class_name"):
+    for key in _SELECTOR_KEYS:
         value = args.get(key)
         result[key] = str(value) if value not in (None, "") else None
     return result
@@ -58,7 +61,74 @@ class _PlatformTool(ToolBase):
         return self._adapter or get_platform_adapter()
 
 
-@tool_registry.register(category="desktop", risk_level="high", emoji="🖱️")
+_CLICK_STRING_KEYS = ("window_id", "expected_ui_digest", *_SELECTOR_KEYS)
+
+
+def _desktop_click_check_fn(args: dict[str, Any]) -> tuple[bool, str]:
+    """Pre-execution parameter check for desktop.click.
+
+    Shape only (check_fn gets no context): required identifiers, coordinate
+    gating, selector presence, and a 200-char cap on every string argument.
+    The coordinate-fallback semantics themselves are unchanged and still
+    enforced in execute().
+    """
+    for key in ("window_id", "expected_ui_digest"):
+        value = args.get(key)
+        if not isinstance(value, str) or not value.strip():
+            return False, f"{key} must be a non-empty string"
+    has_x = args.get("x") is not None
+    has_y = args.get("y") is not None
+    if has_x or has_y:
+        for key in ("x", "y"):
+            value = args.get(key)
+            if isinstance(value, bool) or not isinstance(value, int):
+                return False, "x and y must both be integers"
+        if args.get("coordinate_fallback_approved") is not True:
+            return False, "coordinate fallback requires explicit approval"
+    elif not any(_selectors(args).values()):
+        return False, (
+            "at least one semantic UIA selector is required "
+            "(automation_id/control_type/name/class_name)"
+        )
+    for key in _CLICK_STRING_KEYS:
+        value = args.get(key)
+        if isinstance(value, str):
+            # ``name`` mirrors UIA element titles (e.g. browser tab captions)
+            # and gets the same 500-char cap as desktop.type's text; the rest
+            # stay at 200
+            max_len = _MAX_TEXT_LENGTH if key == "name" else 200
+            if len(value) > max_len:
+                return False, f"{key} is too long (max {max_len} characters)"
+    return True, ""
+
+
+@tool_registry.register(
+    category="desktop",
+    risk_level="high",
+    emoji="🖱️",
+    check_fn=_desktop_click_check_fn,
+    params_schema={
+        "type": "object",
+        "required": ["window_id", "expected_ui_digest"],
+        "properties": {
+            "window_id": {"type": "string", "description": "Window id from desktop.windows"},
+            "expected_ui_digest": {
+                "type": "string",
+                "description": "ui_digest of the bound window",
+            },
+            "automation_id": {"type": "string", "description": "UIA AutomationId selector"},
+            "control_type": {"type": "string", "description": "UIA ControlType selector"},
+            "name": {"type": "string", "description": "UIA Name selector (e.g. window title)"},
+            "class_name": {"type": "string", "description": "UIA ClassName selector"},
+            "x": {"type": "integer", "description": "X coordinate (requires explicit approval)"},
+            "y": {"type": "integer", "description": "Y coordinate (requires explicit approval)"},
+            "coordinate_fallback_approved": {
+                "type": "boolean",
+                "description": "Explicit approval for coordinate clicks",
+            },
+        },
+    },
+)
 class DesktopClick(_PlatformTool):
     """Invoke a semantic UIA target or an explicitly approved coordinate fallback."""
 
@@ -80,7 +150,7 @@ class DesktopClick(_PlatformTool):
             if has_coordinates:
                 if args.get("x") is None or args.get("y") is None:
                     return ToolResult(success=False, error="both x and y coordinates are required")
-                if not bool(args.get("coordinate_fallback_approved", False)):
+                if args.get("coordinate_fallback_approved") is not True:
                     return ToolResult(
                         success=False,
                         error="coordinate fallback requires explicit approval",

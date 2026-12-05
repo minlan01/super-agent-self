@@ -40,17 +40,62 @@ def detect_local_agents() -> list[dict[str, Any]]:
     return out
 
 
+def _delegate_local_check_fn(args: dict[str, Any]) -> tuple[bool, str]:
+    """Pre-execution parameter check for agent.delegate_local.
+
+    check_fn sees only the raw args (no context), so it validates shape and
+    the CLI whitelist here — PATH/availability stays in execute().  The
+    ``""``/``list``/``?`` sentinels are the tool's documented discovery mode
+    and pass without a task.  A non-integer ``timeout`` used to raise an
+    uncaught ValueError at ``int()`` in execute() — rejected here instead.
+    An explicit ``timeout: null`` enters the check too (``"timeout" in
+    args``, not ``is not None``): ``args.get`` does not fall back to the
+    default when the key is present, so ``int(None)`` would raise there.
+    """
+    # default "" (not None) matches execute() — a missing agent is the
+    # documented discovery mode; an explicit null is still rejected below
+    agent = args.get("agent", "")
+    if not isinstance(agent, str):
+        return False, "agent must be a string"
+    agent = agent.strip().lower()
+    if agent in ("", "list", "?"):
+        return True, ""
+    if agent not in _AGENT_COMMANDS:
+        return False, (
+            f"agent '{agent}' is not a known local agent "
+            f"(one of: {', '.join(_AGENT_COMMANDS)})"
+        )
+    task = args.get("task")
+    if not isinstance(task, str):
+        return False, "task must be a string"
+    if not task.strip():
+        return False, "task is required"
+    if len(task) > 8000:
+        return False, "task is too long (max 8000 characters)"
+    timeout = args.get("timeout")
+    if "timeout" in args:
+        if isinstance(timeout, bool) or not isinstance(timeout, int):
+            return False, "timeout must be an integer number of seconds"
+        if not 10 <= timeout <= 900:
+            return False, "timeout must be between 10 and 900 seconds"
+    return True, ""
+
+
 @tool_registry.register(
     category="agent",
     risk_level="high",
     emoji="🤝",
+    check_fn=_delegate_local_check_fn,
     params_schema={
         "type": "object",
         "required": ["agent", "task"],
         "properties": {
             "agent": {"type": "string", "description": "One of the detected agents, e.g. 'claude'"},
-            "task": {"type": "string", "description": "Self-contained task prompt for the agent"},
-            "timeout": {"type": "integer", "description": "Seconds (default 300, max 900)"},
+            "task": {
+                "type": "string",
+                "description": "Self-contained task prompt for the agent (max 8000 characters)",
+            },
+            "timeout": {"type": "integer", "description": "Seconds (default 300, min 10, max 900)"},
         },
     },
 )
@@ -61,8 +106,8 @@ class LocalAgentDelegateTool(ToolBase):
     description = (
         "Delegate a task to a coding-agent CLI installed on this machine "
         "(claude/codex/gemini/aider...). The task prompt must be fully "
-        "self-contained. Check available agents first with list=true or by "
-        "calling with agent='list'."
+        "self-contained. Check available agents first by calling with "
+        "agent='list'."
     )
 
     async def execute(self, args: dict[str, Any], context: ExecutionContext) -> ToolResult:
@@ -84,7 +129,9 @@ class LocalAgentDelegateTool(ToolBase):
             return ToolResult(success=False, error="task is required")
         if agent not in _AGENT_COMMANDS or not shutil.which(_AGENT_COMMANDS[agent][0]):
             return ToolResult(success=False, error=f"agent '{agent}' not found in PATH")
-        timeout = min(max(int(args.get("timeout", 300)), 10), 900)
+        # raw may be None when the key is present with an explicit null
+        raw_timeout = args.get("timeout")
+        timeout = min(max(int(raw_timeout if raw_timeout is not None else 300), 10), 900)
 
         cmd = [*_AGENT_COMMANDS[agent], task]
         try:

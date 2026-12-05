@@ -12,7 +12,9 @@ from packages.executor.tools.file_tools import (
     FileWriteDocx,
     FileWriteMarkdown,
     _check_path_within_base,
+    _file_delete_check_fn,
 )
+from packages.policy.unified_registry import tool_registry
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -193,6 +195,110 @@ class TestFileDelete:
         result = await FileDelete().execute({"path": "../../../etc/passwd"}, _make_context(str(tmp_path)))
         assert result.success is False
         assert "escapes workspace" in result.error
+
+
+@pytest.mark.unit
+class TestFileDeleteCheckFn:
+    """Parameter-shape gate for file.delete (registered via check_fn=).
+
+    The workspace-containment judgment itself stays in execute()
+    (_check_path_within_base, tested above).
+    """
+
+    def test_check_fn_registered(self):
+        entry = tool_registry.get_tool("file.delete")
+        assert entry is not None
+        assert entry.check_fn is _file_delete_check_fn
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "notes.txt",
+            "sub/dir/file.md",
+            "sub\\windows\\style.txt",
+            "文档 名.md",
+            "a" * 1024,
+            # "a..b" is a file name, not a traversal segment — must stay legal
+            "report..final.txt",
+        ],
+    )
+    def test_valid_paths_pass(self, path):
+        ok, why = _file_delete_check_fn({"path": path})
+        assert ok is True, why
+
+    @pytest.mark.parametrize("path", [123, None, ["x.txt"]])
+    def test_non_string_rejected(self, path):
+        ok, why = _file_delete_check_fn({"path": path})
+        assert ok is False
+        assert "path must be a string" in why
+
+    def test_missing_path_rejected(self):
+        # a missing path reads as None — same message shape as software.install
+        ok, why = _file_delete_check_fn({})
+        assert ok is False
+        assert "path must be a string" in why
+
+    def test_empty_path_rejected(self):
+        ok, why = _file_delete_check_fn({"path": ""})
+        assert ok is False
+        assert "path is required" in why
+
+    def test_whitespace_only_path_rejected(self):
+        ok, why = _file_delete_check_fn({"path": "   "})
+        assert ok is False
+        assert "path is required" in why
+
+    def test_too_long_path_rejected(self):
+        ok, why = _file_delete_check_fn({"path": "a" * 1025})
+        assert ok is False
+        assert "too long" in why
+
+    def test_posix_absolute_rejected(self):
+        ok, why = _file_delete_check_fn({"path": "/etc/passwd"})
+        assert ok is False
+        assert "relative" in why
+
+    def test_windows_absolute_root_rejected(self):
+        ok, why = _file_delete_check_fn({"path": "\\Users\\me\\secret.txt"})
+        assert ok is False
+        assert "relative" in why
+
+    def test_drive_letter_rejected(self):
+        ok, why = _file_delete_check_fn({"path": "C:\\temp\\x.txt"})
+        assert ok is False
+        assert "':'" in why
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "../secret.txt",
+            "sub/../../etc/passwd",
+            "..\\windows\\traversal.txt",
+            "sub\\..\\..\\escape.txt",
+            # "outputs/../notes.txt" resolves inside the workspace, but is
+            # still rejected on purpose — defense in depth: '..' segments
+            # never pass the check_fn, even when they would stay contained
+            "outputs/../notes.txt",
+        ],
+    )
+    def test_dotdot_segment_rejected(self, path):
+        ok, why = _file_delete_check_fn({"path": path})
+        assert ok is False
+        assert "'..'" in why
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "file\x00name.txt",
+            "report\nfinal.txt",
+            "file\x7f.txt",
+            "file\x85.txt",  # C1 range (0x80-0x9F), e.g. U+0085 NEL
+        ],
+    )
+    def test_control_characters_rejected(self, path):
+        ok, why = _file_delete_check_fn({"path": path})
+        assert ok is False
+        assert "control characters" in why
 
 
 # ---------------------------------------------------------------------------

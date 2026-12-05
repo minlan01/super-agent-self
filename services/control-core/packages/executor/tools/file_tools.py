@@ -238,15 +238,48 @@ class FileRead(ToolBase):
         return ToolResult(success=True, output=content)
 
 
+def _file_delete_check_fn(args: dict[str, Any]) -> tuple[bool, str]:
+    """Pre-execution parameter check for file.delete.
+
+    Shape only (check_fn gets no context): the containment check against the
+    workspace stays in execute() (_check_path_within_base).  Here we reject
+    non-strings, empty paths, absolute forms (leading slash, drive colon),
+    ``..`` path segments, control characters, and runaway length.
+    """
+    path = args.get("path")
+    if not isinstance(path, str):
+        return False, "path must be a string"
+    if not path.strip():
+        return False, "path is required"
+    if len(path) > 1024:
+        return False, "path is too long (max 1024 characters)"
+    if path.startswith(("/", "\\")):
+        return False, "path must be relative to the workspace"
+    if ":" in path:
+        return False, "path must not contain ':'"
+    if ".." in path.replace("\\", "/").split("/"):
+        return False, "path must not contain '..' path segments"
+    if any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in path):
+        return False, "path must not contain control characters"
+    return True, ""
+
+
 @tool_registry.register(
     category="file",
     risk_level="high",
     emoji="🗑️",
+    check_fn=_file_delete_check_fn,
     params_schema={
         "type": "object",
         "required": ["path"],
         "properties": {
-            "path": {"type": "string", "description": "Relative file path under workspace"},
+            "path": {
+                "type": "string",
+                "description": (
+                    "Relative file path under workspace "
+                    "(no '..', no absolute or drive paths)"
+                ),
+            },
         },
         "additionalProperties": False,
     },
