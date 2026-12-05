@@ -83,6 +83,18 @@ def admin_token(app_and_client):
     return create_access_token({"sub": user.id, "username": user.username})
 
 
+@pytest.fixture(autouse=True)
+def _restore_sub_agent_runner():
+    """The real-chain tests build the orchestrator singleton, which registers a
+    process-global sub-agent runner (packages.agent_core.sub_agent). Tests in
+    other files rely on "no runner configured"; leave the global as found."""
+    from packages.agent_core import sub_agent
+
+    before = sub_agent._runner_instance
+    yield
+    sub_agent.set_sub_agent_runner(before)
+
+
 def _assert_no_fk_violations(db: Session) -> None:
     """PRAGMA foreign_key_check lists one row per violated foreign key."""
     assert db.execute(text("PRAGMA foreign_key_check")).all() == []
