@@ -83,7 +83,7 @@ class DeepSeekProvider(BaseLLMProvider):
             ) from exc
         except httpx.ConnectTimeout as exc:
             raise RuntimeError(
-                f"DeepSeek connection timeout after {self.timeout}s"
+                f"DeepSeek connection timeout after {self._timeout}s"
             ) from exc
         except httpx.RequestError as exc:
             raise RuntimeError(

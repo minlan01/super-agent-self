@@ -233,3 +233,24 @@ class TestReasoningSurvivesIntoNextRequest:
         ]
         assert last_assistant, "assistant nudge missing from last request"
         assert last_assistant[-1].get("reasoning_content") == "step by step"
+
+
+@pytest.mark.unit
+class TestRequestErrorPaths:
+    @pytest.mark.asyncio
+    async def test_connect_timeout_raises_runtime_error_with_timeout(self, monkeypatch):
+        """ConnectTimeout must surface as RuntimeError carrying the configured
+        timeout from the base class (regression: the branch read a nonexistent
+        ``self.timeout`` and raised AttributeError instead)."""
+        provider = DeepSeekProvider({"name": "deepseek"})  # default timeout: 120s
+
+        class _TimeoutClient:
+            async def post(self, *args, **kwargs):
+                raise httpx.ConnectTimeout("simulated connect timeout")
+
+        async def fake_get_client():
+            return _TimeoutClient()
+
+        monkeypatch.setattr(provider, "_get_client", fake_get_client)
+        with pytest.raises(RuntimeError, match="connection timeout after 120s"):
+            await provider._request({})
