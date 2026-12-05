@@ -160,6 +160,16 @@ class TestConversationIntegration:
 
 @pytest.mark.integration
 class TestCronIntegration:
+    @pytest.fixture(autouse=True)
+    def _isolated_cron_store(self, tmp_path, monkeypatch):
+        """Keep cron test jobs out of the real dev data/cron/jobs.json."""
+        from apps.api_server.routes import cron as cron_routes
+        from packages.cron.jobs import JobStore
+
+        monkeypatch.setattr(
+            cron_routes, "_job_store", JobStore(path=str(tmp_path / "jobs.json"))
+        )
+
     def test_list_cron_jobs_format(self, client: TestClient):
         resp = client.get("/api/v1/cron")
         assert resp.status_code == 200
