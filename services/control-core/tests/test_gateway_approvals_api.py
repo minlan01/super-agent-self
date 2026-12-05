@@ -21,6 +21,7 @@ from packages.db.models import (
     TaskStatus,
     TaskStep,
 )
+from packages.db.repositories.approval_request_repo import ApprovalVoteRepository
 from packages.db.session import Base as AppBase
 
 
@@ -139,6 +140,33 @@ class TestGatewayApprovalsAPI:
         )
         assert resp.status_code == 200
         assert resp.json()["accepted"] is True
+
+    def test_cast_vote_cross_tenant_404(self, app_and_db):
+        """A voter from another tenant gets 404 (same masking as the detail
+        route) and no vote row is written."""
+        app, sf, holder = app_and_db
+        db = sf()
+        req_id = _seed_request(db, step="s-cross")
+        db.close()
+
+        # Same shape as the fixture's actors, but a different tenant.
+        holder["current"] = ActorScope(
+            tenant_id="t2", principal_id="mallory", workspace_id="w2",
+            roles=["user"], permissions=[], auth_method="test",
+            device_id="dev3", os_session_id="sess3",
+        )
+        client = TestClient(app)
+        resp = client.post(
+            f"/api/v1/gateway-approvals/{req_id}/vote",
+            json={"decision": "approve", "reason": "cross tenant"},
+        )
+        assert resp.status_code == 404
+        assert resp.json()["detail"] == "Approval request not found"
+
+        db = sf()
+        votes = ApprovalVoteRepository.get_by_request(db, request_id=req_id)
+        db.close()
+        assert votes == []
 
     def test_self_approve_rejected_403(self, app_and_db):
         app, sf, holder = app_and_db

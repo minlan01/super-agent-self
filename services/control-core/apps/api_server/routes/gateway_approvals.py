@@ -239,6 +239,8 @@ def cast_vote(
         ApprovalRequestRepository,
     )
     req = ApprovalRequestRepository.get_by_id(db, request_id)
+    if req is None or req.tenant_id != scope.tenant_id:
+        raise HTTPException(status_code=404, detail="Approval request not found")
     allow_self_approval = req is not None and _allow_self_approval(req, db)
 
     try:
