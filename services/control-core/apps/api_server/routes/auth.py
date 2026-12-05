@@ -1,9 +1,8 @@
 """Authentication routes — register, login, and current-user info."""
 
-import asyncio
 import logging
-import time
 import threading
+import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import func, select
@@ -11,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from apps.api_server.dependencies import get_current_user, get_db
 from packages.agent_core.schemas import (
+    AuditEventCreate,
     LoginRequest,
     LoginResponse,
     MeResponse,
@@ -29,7 +29,6 @@ from packages.config import get_settings
 from packages.db.models import AuditEventType, User
 from packages.db.repositories.audit_repo import AuditRepository
 from packages.db.repositories.auth_repo import AuthRepository
-from packages.agent_core.schemas import AuditEventCreate
 
 logger = logging.getLogger(__name__)
 
@@ -161,7 +160,10 @@ def _validate_csrf(request: Request) -> None:
     response_model=RegisterResponse,
     status_code=201,
     summary="Register a new user",
-    description="Create a new user account with username, password, and optional email. Passwords are hashed with bcrypt.",
+    description=(
+        "Create a new user account with username, password, and optional "
+        "email. Passwords are hashed with bcrypt."
+    ),
 )
 def register(body: RegisterRequest, db: Session = Depends(get_db)):
     """Create a new user account."""
@@ -244,7 +246,10 @@ def login(body: LoginRequest, request: Request, response: Response, db: Session 
     "/me",
     response_model=MeResponse,
     summary="Get current user",
-    description="Return the currently authenticated user's profile. When REQUIRE_AUTH=false, returns the default admin.",
+    description=(
+        "Return the currently authenticated user's profile. "
+        "When REQUIRE_AUTH=false, returns the default admin."
+    ),
 )
 def me(current_user: User = Depends(get_current_user)):
     """Return the currently authenticated user's info.
@@ -399,8 +404,16 @@ async def sso_callback_api(body: SSOCallbackRequest, db: Session = Depends(get_d
                     "email": user.email,
                     "role": user.role.value if hasattr(user.role, "value") else str(user.role),
                     "is_active": user.is_active,
-                    "created_at": user.created_at.isoformat() if hasattr(user.created_at, "isoformat") else str(user.created_at),
-                    "auth_method": user.auth_method.value if hasattr(user, "auth_method") and hasattr(user.auth_method, "value") else "local",
+                    "created_at": (
+                        user.created_at.isoformat()
+                        if hasattr(user.created_at, "isoformat")
+                        else str(user.created_at)
+                    ),
+                    "auth_method": (
+                        user.auth_method.value
+                        if hasattr(user, "auth_method") and hasattr(user.auth_method, "value")
+                        else "local"
+                    ),
                 },
                 "is_new_user": is_new_user,
             },

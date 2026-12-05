@@ -192,7 +192,9 @@ class TestFileDelete:
 
     @pytest.mark.asyncio
     async def test_workspace_escape_rejected(self, tmp_path):
-        result = await FileDelete().execute({"path": "../../../etc/passwd"}, _make_context(str(tmp_path)))
+        result = await FileDelete().execute(
+            {"path": "../../../etc/passwd"}, _make_context(str(tmp_path))
+        )
         assert result.success is False
         assert "escapes workspace" in result.error
 

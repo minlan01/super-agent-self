@@ -13,7 +13,6 @@ import logging
 import os
 import re
 import sqlite3
-import stat
 import time
 from pathlib import Path
 from typing import Any
@@ -306,7 +305,13 @@ def _doc_index_check_fn(args: dict[str, Any]) -> tuple[bool, str]:
     params_schema={
         "type": "object",
         "properties": {
-            "path": {"type": "string", "description": "Directory to index — must be within workspace or explicitly whitelisted"},
+            "path": {
+                "type": "string",
+                "description": (
+                    "Directory to index — must be within workspace or "
+                    "explicitly whitelisted"
+                ),
+            },
         },
         "required": ["path"],
     },
@@ -330,19 +335,20 @@ class DocIndexTool(ToolBase):
             return ToolResult(success=False, error="path is required")
 
         # S2 security: constrain to workspace or sandbox whitelist
-        from pathlib import Path as _P
+        from pathlib import Path
 
-        candidate = _P(path).resolve()
+        candidate = Path(path).resolve()
         allowed = False
-        workspace = _P(context.workspace_root).resolve() if context.workspace_root else None
+        workspace = Path(context.workspace_root).resolve() if context.workspace_root else None
         if workspace and (workspace in candidate.parents or candidate == workspace):
-            allowed = True  # workspace root itself is allowed (S2 fix: parents doesn't include self)
+            # workspace root itself is allowed (S2 fix: parents doesn't include self)
+            allowed = True
         if not allowed:
-            from packages.security.sandbox_whitelist import SandboxWhitelist
-
             import os as _os
+
+            from packages.security.sandbox_whitelist import SandboxWhitelist
             data_dir = _os.environ.get("ZCODE_DATA_DIR") or str(
-                _P(_os.environ.get("LOCALAPPDATA", str(_P.home()))) / "zcode"
+                Path(_os.environ.get("LOCALAPPDATA", str(Path.home()))) / "zcode"
             )
             sw = SandboxWhitelist(data_dir)
             # bulk-read op: the blanket temp-dir allowance does NOT apply —

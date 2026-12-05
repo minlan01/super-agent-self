@@ -48,7 +48,10 @@ def _check_file_size(path: Path, max_mb: int) -> tuple[bool, str]:
         "type": "object",
         "required": ["output_path", "title", "paragraphs"],
         "properties": {
-            "output_path": {"type": "string", "description": "Relative path under workspace/outputs"},
+            "output_path": {
+                "type": "string",
+                "description": "Relative path under workspace/outputs",
+            },
             "title": {"type": "string"},
             "paragraphs": {"type": "array", "items": {"type": "string"}},
             "tables": {"type": "array", "items": {"type": "object"}},
@@ -133,7 +136,11 @@ class FileWriteMarkdown(ToolBase):
     """Write content to a Markdown (.md) file."""
 
     name = "file.write_markdown"
-    description = "Write content to a text/markdown file. Supports relative paths (workspace) and absolute paths (sandbox whitelist, e.g. C:/Users/name/Desktop/file.txt)"
+    description = (
+        "Write content to a text/markdown file. Supports relative paths "
+        "(workspace) and absolute paths (sandbox whitelist, e.g. "
+        "C:/Users/name/Desktop/file.txt)"
+    )
 
     async def execute(self, args: dict[str, Any], context: ExecutionContext) -> ToolResult:
         output_path = args.get("output_path", "output.md")
@@ -142,7 +149,10 @@ class FileWriteMarkdown(ToolBase):
         max_mb = context.max_file_size_mb or MAX_FILE_SIZE_MB_DEFAULT
         max_chars = max_mb * 1024 * 1024
         if len(content) > max_chars:
-            return ToolResult(success=False, error=f"Content length {len(content)} chars exceeds limit of {max_mb} MB")
+            return ToolResult(
+                success=False,
+                error=f"Content length {len(content)} chars exceeds limit of {max_mb} MB",
+            )
 
         # Absolute path support: check sandbox whitelist
         _candidate = Path(output_path)
