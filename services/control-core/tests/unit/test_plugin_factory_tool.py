@@ -15,7 +15,7 @@ os.environ["TESTING"] = "1"
 import pytest
 
 from packages.executor.tools.base import ExecutionContext
-from packages.executor.tools.plugin_factory_tool import PluginFactoryTool
+from packages.executor.tools.plugin_factory_tool import PluginFactoryTool, _shorten
 
 
 def _plugin_skeleton(body: str) -> str:
@@ -213,6 +213,37 @@ class TestWriteFailure:
         assert list((tmp_path / "plugins").iterdir()) == [], (
             "failed write left a file on disk"
         )
+
+    @pytest.mark.asyncio
+    async def test_mkdir_failure_rejected_and_no_plugins_dir(
+        self, tool, context, tmp_path, monkeypatch
+    ):
+        # mkdir itself can fail (read-only data dir): the shared exception
+        # guard must turn it into a ToolResult — never an escaped exception —
+        # and no plugins directory may be left behind
+        monkeypatch.setenv("ZCODE_DATA_DIR", str(tmp_path))
+
+        def _denied(self, mode=0o777, parents=False, exist_ok=False):
+            raise PermissionError("plugins dir is read-only")
+
+        monkeypatch.setattr(pathlib.Path, "mkdir", _denied)
+        result = await tool.execute({"name": "benign_denied", "code": BENIGN_PLUGIN}, context)
+        assert result.success is False
+        assert "failed to write" in (result.error or "")
+        assert not (tmp_path / "plugins").exists()
+
+
+class TestShorten:
+    """Pin the 80-codepoint clamp used for model-controlled echo-back."""
+
+    def test_shorten_clamps_long_name_and_keeps_short(self):
+        assert len(_shorten("a" * 200)) == 80
+        assert _shorten("evil_name") == "evil_name"
+
+    def test_shorten_clamps_by_codepoint_not_bytes(self):
+        # 200 CJK chars = 600 UTF-8 bytes but 200 codepoints — truncation
+        # counts codepoints, so the result stays 80 characters
+        assert len(_shorten("中" * 200)) == 80
 
 
 class TestBenignAccepted:
